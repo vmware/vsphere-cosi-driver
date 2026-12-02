@@ -83,7 +83,7 @@ func (s *ProvisionerServer) DriverCreateBucket(
 	if err := be.CreateBucket(ctx, bucket); err != nil {
 		return nil, fail(err)
 	}
-	s.log.Infof("bucket %q is ready", bucket)
+	s.log.Infow("bucket is ready", "bucket", bucket)
 	return &cosi.DriverCreateBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil
 }
 
@@ -154,7 +154,7 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	err = be.DeleteBucket(ctx, bucket)
 	switch {
 	case err == nil, errors.Is(err, backend.ErrNotFound):
-		s.log.Infof("bucket %q is deleted", bucket)
+		s.log.Infow("bucket is deleted", "bucket", bucket)
 		return &cosi.DriverDeleteBucketResponse{}, nil
 	case errors.Is(err, backend.ErrBucketNotEmpty):
 		return nil, status.Errorf(codes.FailedPrecondition,
