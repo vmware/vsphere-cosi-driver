@@ -107,7 +107,7 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/cosi
               name: socket-dir
-        - name: vsphere-cosi-controller
+        - name: vsphere-cosi-driver
           image: localhost:5000/vmware/vsphere-cosi:<vsphere_cosi_ver>
           env:
             - name: COSI_ENDPOINT

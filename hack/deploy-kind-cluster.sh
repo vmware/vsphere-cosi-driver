@@ -329,7 +329,7 @@ patches:
             containers:
               - name: objectstorage-provisioner-sidecar
                 image: ${SIDECAR_WANT}
-              - name: vsphere-cosi-controller
+              - name: vsphere-cosi-driver
                 image: ${1}
 KUSTOMIZATION
 }
@@ -349,7 +349,7 @@ build_driver_image() {
 deploy_driver() {
   local want have
   want="${DRIVER_IMAGE}:$(image_tag "${ROOT}" "${DRIVER_PATHS[@]}")"
-  have="$(deployed_image "${DRIVER_NS}" "${DRIVER_DEPLOY}" vsphere-cosi-controller)"
+  have="$(deployed_image "${DRIVER_NS}" "${DRIVER_DEPLOY}" vsphere-cosi-driver)"
   log "driver: ${have:-<not deployed>} -> ${want}"
   if ! image_in_cluster "${want}"; then
     build_driver_image "${want}"
