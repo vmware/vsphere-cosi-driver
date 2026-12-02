@@ -1,0 +1,158 @@
+/*
+Copyright 2026 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package service
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	cosi "sigs.k8s.io/container-object-storage-interface/proto"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
+)
+
+type denyingBucketAuthorizer struct{}
+
+func (denyingBucketAuthorizer) Authorize(context.Context, string, map[string]string) error {
+	return status.Error(codes.PermissionDenied, "bucket authorization denied")
+}
+
+func TestGenerateBucketID(t *testing.T) {
+	f := newFixture()
+	response, err := f.srv.DriverGenerateBucketId(context.Background(),
+		&cosi.DriverGenerateBucketIdRequest{Name: testBucket, Parameters: testBucketParameters()})
+	if err != nil || response.GetBucketId() != testBucket {
+		t.Fatalf("got %v, %v", response, err)
+	}
+	if len(f.be.calls) != 0 {
+		t.Errorf("phase 1 must not touch the backend: %v", f.be.calls)
+	}
+
+	for _, name := range []string{"", "reports", "bc-UPPER", "bc-a..b", "bc-", "192.168.1.1", strings.Repeat("a", 64)} {
+		_, err := f.srv.DriverGenerateBucketId(context.Background(), &cosi.DriverGenerateBucketIdRequest{Name: name})
+		wantCode(t, err, codes.InvalidArgument)
+	}
+	_, err = f.srv.DriverGenerateBucketId(context.Background(), &cosi.DriverGenerateBucketIdRequest{
+		Name: testBucket, Parameters: map[string]string{"encryption": "aes"}})
+	wantCode(t, err, codes.InvalidArgument)
+	_, err = f.srv.DriverGenerateBucketId(context.Background(), &cosi.DriverGenerateBucketIdRequest{
+		Name: testBucket, Protocols: []*cosi.ObjectProtocol{{Type: cosi.ObjectProtocol_AZURE}}})
+	wantCode(t, err, codes.InvalidArgument)
+	f.prov.err = fmt.Errorf("secret: %w", store.ErrNotFound)
+	_, err = f.srv.DriverGenerateBucketId(context.Background(), &cosi.DriverGenerateBucketIdRequest{
+		Name: testBucket, Parameters: testBucketParameters()})
+	wantCode(t, err, codes.Unavailable)
+}
+
+func TestCreateBucket(t *testing.T) {
+	f := newFixture()
+	delete(f.be.buckets, testBucket)
+	req := &cosi.DriverCreateBucketRequest{
+		BucketId:   testBucket,
+		Protocols:  []*cosi.ObjectProtocol{{Type: cosi.ObjectProtocol_S3}},
+		Parameters: testBucketParameters(),
+	}
+	for range 2 { // the second call is a repeat and must also succeed
+		response, err := f.srv.DriverCreateBucket(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s3 := response.GetBucketInfo().GetS3()
+		if s3.GetBucketName() != testBucket || s3.GetEndpoint() != "https://s3.example" ||
+			s3.GetAddressingStyle().GetStyle() != cosi.S3AddressingStyle_PATH {
+			t.Errorf("unexpected bucket info: %v", s3)
+		}
+	}
+
+	f.be.taken[testBucket] = true
+	_, err := f.srv.DriverCreateBucket(context.Background(), req)
+	wantCode(t, err, codes.AlreadyExists)
+
+	_, err = f.srv.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: "static-bucket"})
+	wantCode(t, err, codes.InvalidArgument)
+
+	f.prov.err = fmt.Errorf("secret: %w", store.ErrNotFound)
+	_, err = f.srv.DriverCreateBucket(context.Background(), req)
+	wantCode(t, err, codes.Unavailable)
+}
+
+func TestGetBucket(t *testing.T) {
+	f := newFixture()
+	response, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+		BucketId: testBucket, Parameters: testAccessParameters(),
+	})
+	if err != nil || response.GetBucketInfo().GetS3().GetBucketName() != testBucket {
+		t.Fatalf("got %v, %v", response, err)
+	}
+	// A static bucket may have any valid name.
+	f.be.buckets["legacy-data"] = true
+	if _, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+		BucketId: "legacy-data", Parameters: testAccessParameters(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A static bucket may also use the dynamic bucket prefix. Get only checks
+	// existence and must not require a COSI Bucket authorization object.
+	f.be.buckets["bc-static"] = true
+	f.srv.authorizer = denyingBucketAuthorizer{}
+	if _, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+		BucketId: "bc-static", Parameters: testAccessParameters(),
+	}); err != nil {
+		t.Fatalf("static bucket with a dynamic-looking name must be discoverable: %v", err)
+	}
+	_, err = f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+		BucketId: "no-such-bucket", Parameters: testAccessParameters(),
+	})
+	wantCode(t, err, codes.NotFound)
+}
+
+func TestDeleteBucket(t *testing.T) {
+	f := newFixture()
+	req := &cosi.DriverDeleteBucketRequest{BucketId: testBucket, Parameters: testAccessParameters()}
+
+	f.be.nonEmpty[testBucket] = true
+	_, err := f.srv.DriverDeleteBucket(context.Background(), req)
+	wantCode(t, err, codes.FailedPrecondition)
+	if !f.be.buckets[testBucket] {
+		t.Fatal("a non-empty bucket must stay")
+	}
+
+	f.be.nonEmpty[testBucket] = false
+	if _, err := f.srv.DriverDeleteBucket(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.DriverDeleteBucket(context.Background(), req); err != nil {
+		t.Fatalf("deleting a deleted bucket must succeed: %v", err)
+	}
+
+	// The service Secret is required even for delete, so a missing credential is
+	// surfaced instead of silently treating the operation as complete.
+	f.prov.err = fmt.Errorf("secret: %w", store.ErrNotFound)
+	_, err = f.srv.DriverDeleteBucket(context.Background(), req)
+	wantCode(t, err, codes.Unavailable)
+
+	// A bucket that is not the driver's own is never deleted.
+	f.prov.err = nil
+	_, err = f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
+		BucketId: "legacy-data", Parameters: testAccessParameters(),
+	})
+	wantCode(t, err, codes.InvalidArgument)
+}
