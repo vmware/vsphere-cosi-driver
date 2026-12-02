@@ -170,7 +170,8 @@ func (s *ProvisionerServer) ensureCredential(
 		case err != nil && !errors.Is(err, backend.ErrNotFound):
 			return nil, fail(err)
 		}
-		s.log.Warnf("stored key for %q is not in the object store, issuing a new one", user)
+		s.log.Warnw("stored key is not in the ObjectStore; issuing a replacement",
+			"user", user)
 	}
 
 	if err := be.CreateUser(ctx, user); err != nil && !errors.Is(err, backend.ErrAlreadyExists) {
@@ -200,11 +201,11 @@ func (s *ProvisionerServer) ensureCredential(
 	if err := s.creds.Put(ctx, user, credential); err != nil {
 		// The key was never delivered. Remove it so it does not linger unowned.
 		if delErr := be.DeleteAccessKey(ctx, user, credential.AccessKeyID); delErr != nil {
-			s.log.Warnf("unable to remove unstored key of %q: %v", user, delErr)
+			s.log.Warnw("unable to remove unstored access key", "user", user, "error", delErr)
 		}
 		return nil, fail(err)
 	}
-	s.log.Infof("issued a key for %q", user)
+	s.log.Infow("issued an access key", "user", user)
 	return &credential, nil
 }
 
@@ -279,7 +280,8 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	if errors.Is(err, store.ErrNotFound) {
 		// The svc-cosi credential goes with the ObjectStore, so there is nothing to
 		// revoke. This is decided by the credential's absence, never by reachability.
-		s.log.Infof("no svc-cosi credential, treating user %q as gone with its ObjectStore", user)
+		s.log.Infow("service credential is absent; treating access as gone with its ObjectStore",
+			"user", user)
 		return &cosi.DriverRevokeBucketAccessResponse{}, s.creds.Delete(ctx, user)
 	}
 	if err != nil {
@@ -311,6 +313,6 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	if err := s.creds.Delete(ctx, user); err != nil {
 		return nil, fail(err)
 	}
-	s.log.Infof("revoked %q", user)
+	s.log.Infow("revoked bucket access", "user", user)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil
 }
