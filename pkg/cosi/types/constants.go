@@ -16,7 +16,63 @@ limitations under the License.
 
 package types
 
+import "time"
+
 const (
 	// Changing Name orphans existing Buckets and BucketAccesses.
 	Name = "cosi.vsphere.vmware.com"
+
+	// BucketPrefix starts every dynamically provisioned bucket. COSI builds the
+	// name as "bc-" + BucketClaim UID and passes it to DriverGenerateBucketId.
+	BucketPrefix = "bc-"
+
+	// UserPrefix starts every backend user. COSI builds account_name as
+	// "ba-" + BucketAccess UID (marked DO NOT CHANGE in the sidecar).
+	UserPrefix = "ba-"
+
+	// MaxUserNameLength is the object-store IAM UserName limit.
+	MaxUserNameLength = 64
+
+	// MaxBucketsPerAccess is the COSI API limit on claims in one BucketAccess.
+	MaxBucketsPerAccess = 128
+
+	// AccessPolicyName is the single inline policy on every backend user.
+	AccessPolicyName = "cosi-access"
+
+	// CredentialSecretPrefix prefixes the Secrets of the driver credential store.
+	// The full name is this prefix plus the user name, for example cosi-cred-ba-UID.
+	CredentialSecretPrefix = "cosi-cred-"
+
+	// ParameterObjectStore names the ObjectStore (namespace/name); the reference
+	// selects svc-cosi-<namespace>-<name> in the driver's namespace.
+	ParameterObjectStore = "objectStore"
+	// ParameterAllowedNamespaces is a JSON-encoded array of Kubernetes namespaces
+	// allowed to create BucketClaims from a BucketClass.
+	ParameterAllowedNamespaces = "allowedNamespaces"
+
+	DefaultNamespace    = "vmware-system-cosi"
+	ServiceSecretPrefix = "svc-cosi"
+	DefaultRegion       = "us-east-1"
+	DefaultProbeTimeout = 30 * time.Second
+)
+
+// Keys of the per-ObjectStore svc-cosi Secret.
+const (
+	ServiceKeyAccessKey   = "akey"
+	ServiceKeySecretKey   = "secret"
+	ServiceKeyIAMEndpoint = "iamEndpoint"
+	ServiceKeyS3Endpoint  = "s3Endpoint"
+	// Optional. Defaults to DefaultRegion.
+	ServiceKeyRegion = "region"
+	// Optional PEM bundle that signs the ObjectStore certificates.
+	ServiceKeyCA = "ca.crt"
+)
+
+// Keys of a credential store Secret.
+const (
+	CredentialKeyAccessKey = "akey"
+	CredentialKeySecretKey = "secret"
+	// CredentialKeyGrantFingerprint identifies the immutable BucketAccess request
+	// that produced the stored credential.
+	CredentialKeyGrantFingerprint = "grantFingerprint"
 )

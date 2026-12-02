@@ -12,11 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Dev only, used by hack/deploy-kind-cluster.sh. It wraps a binary built on the host (for the
-# kind node's architecture) instead of building in a builder stage like the release Dockerfile,
-# so it is not the release artifact. scratch has no CA bundle: add one before the driver makes
-# TLS calls to S3 or vSphere.
-ARG BASE_IMAGE=scratch
+# Dev only. It wraps a binary built on the host instead of building in a builder stage like the
+# release Dockerfile, so Go modules and the compiler stay in the host cache. Photon supplies the
+# runtime environment and CA bundle needed for TLS calls to S3 or vSphere.
+ARG BASE_IMAGE=photon:5.0
 
 FROM ${BASE_IMAGE}
 
