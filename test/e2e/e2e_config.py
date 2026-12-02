@@ -14,7 +14,7 @@ class Cluster:
 class Driver:
     name: str = "cosi.vsphere.vmware.com"
     namespace: str = "vmware-system-cosi"
-    deployment: str = "vsphere-cosi-controller"
+    deployment: str = "vsphere-cosi-driver"
 
 
 @dataclass(frozen=True)

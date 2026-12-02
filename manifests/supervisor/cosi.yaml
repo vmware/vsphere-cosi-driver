@@ -78,7 +78,7 @@ roleRef:
 kind: Deployment
 apiVersion: apps/v1
 metadata:
-  name: vsphere-cosi-controller
+  name: vsphere-cosi-driver
   namespace: vmware-system-cosi
 spec:
   replicas: 2
@@ -89,11 +89,11 @@ spec:
       maxSurge: 0
   selector:
     matchLabels:
-      app: vsphere-cosi-controller
+      app: vsphere-cosi-driver
   template:
     metadata:
       labels:
-        app: vsphere-cosi-controller
+        app: vsphere-cosi-driver
         role: vsphere-cosi
     spec:
       affinity:
@@ -104,7 +104,7 @@ spec:
                   - key: "app"
                     operator: In
                     values:
-                      - vsphere-cosi-controller
+                      - vsphere-cosi-driver
               topologyKey: "kubernetes.io/hostname"
       serviceAccount: vsphere-cosi-controller
       nodeSelector:
@@ -135,7 +135,7 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/cosi
               name: socket-dir
-        - name: vsphere-cosi-controller
+        - name: vsphere-cosi-driver
           image: localhost:5000/vmware/vsphere-cosi:<vsphere_cosi_ver>
           env:
             - name: COSI_ENDPOINT

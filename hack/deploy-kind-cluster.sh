@@ -54,7 +54,7 @@ SIDECAR_PATHS=(sidecar "${COSI_SHARED_PATHS[@]}")
 SIDECAR_WANT=""
 
 DRIVER_NS="vmware-system-cosi"
-DRIVER_DEPLOY="vsphere-cosi-controller"
+DRIVER_DEPLOY="vsphere-cosi-driver"
 DRIVER_IMAGE="vsphere-cosi"
 DRIVER_PATHS=(Makefile cmd pkg go.mod go.sum images/driver/Dockerfile.dev)
 BACKEND_SECRET="vsphere-cosi-s3-backend"
@@ -329,7 +329,7 @@ patches:
             containers:
               - name: objectstorage-provisioner-sidecar
                 image: ${SIDECAR_WANT}
-              - name: vsphere-cosi-controller
+              - name: vsphere-cosi-driver
                 image: ${1}
 KUSTOMIZATION
 }
@@ -347,7 +347,7 @@ build_driver_image() {
 deploy_driver() {
   local want have
   want="${DRIVER_IMAGE}:$(image_tag "${ROOT}" "${DRIVER_PATHS[@]}")"
-  have="$(deployed_image "${DRIVER_NS}" "${DRIVER_DEPLOY}" vsphere-cosi-controller)"
+  have="$(deployed_image "${DRIVER_NS}" "${DRIVER_DEPLOY}" vsphere-cosi-driver)"
   log "driver: ${have:-<not deployed>} -> ${want}"
   if ! image_in_cluster "${want}"; then
     build_driver_image "${want}"
