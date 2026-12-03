@@ -34,24 +34,33 @@ var bucketGVR = schema.GroupVersionResource{
 	Group: "objectstorage.k8s.io", Version: "v1alpha2", Resource: "buckets",
 }
 
-// BucketClaimAuthorizer checks the BucketClass policy preserved in the
-// intermediate Bucket object by the COSI controller.
+var objectStoreAccessPolicyGVR = schema.GroupVersionResource{
+	Group:    cositypes.ObjectStoreAccessPolicyGroup,
+	Version:  cositypes.ObjectStoreAccessPolicyVersion,
+	Resource: cositypes.ObjectStoreAccessPolicyResource,
+}
+
+// BucketClaimAuthorizer checks the ObjectStoreAccessPolicy in the
+// BucketClaim namespace and the ObjectStore selected by the BucketClass.
 type BucketClaimAuthorizer interface {
 	Authorize(ctx context.Context, bucketID string, requestParameters map[string]string) error
 }
 
 type bucketClaimAuthorizer struct {
-	buckets dynamic.ResourceInterface
+	buckets  dynamic.ResourceInterface
+	policies dynamic.NamespaceableResourceInterface
 }
 
 // NewBucketClaimAuthorizer creates an authorizer backed by the cluster-scoped
-// COSI Bucket resources. A Bucket contains the originating BucketClaim namespace
-// and the BucketClass parameters used for provisioning.
+// COSI Bucket resources and namespace-scoped ObjectStoreAccessPolicy resources.
 func NewBucketClaimAuthorizer(client dynamic.Interface) BucketClaimAuthorizer {
 	if client == nil {
 		return nil
 	}
-	return &bucketClaimAuthorizer{buckets: client.Resource(bucketGVR)}
+	return &bucketClaimAuthorizer{
+		buckets:  client.Resource(bucketGVR),
+		policies: client.Resource(objectStoreAccessPolicyGVR),
+	}
 }
 
 func (a *bucketClaimAuthorizer) Authorize(
@@ -81,14 +90,38 @@ func (a *bucketClaimAuthorizer) Authorize(
 	if err != nil || !found || claimRef["namespace"] == "" {
 		return status.Errorf(codes.InvalidArgument, "COSI Bucket %q has no BucketClaim namespace", bucketID)
 	}
-	allowed, err := parseAllowedNamespaces(classParameters[cositypes.ParameterAllowedNamespaces])
+	claimNamespace := claimRef["namespace"]
+	policies, err := a.policies.Namespace(claimNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return status.Errorf(codes.InvalidArgument, "COSI Bucket %q: %v", bucketID, err)
+		return status.Errorf(codes.Unavailable,
+			"unable to read ObjectStoreAccessPolicy in namespace %q: %v", claimNamespace, err)
 	}
-	if _, ok := allowed[claimRef["namespace"]]; !ok {
+	if !policyAllowsObjectStore(policies.Items, classParameters[cositypes.ParameterObjectStore]) {
 		return status.Errorf(codes.PermissionDenied,
-			"BucketClaim namespace %q is not allowed by BucketClass for bucket %q",
-			claimRef["namespace"], bucketID)
+			"ObjectStore %q is not allowed by ObjectStoreAccessPolicy in namespace %q for bucket %q",
+			classParameters[cositypes.ParameterObjectStore], claimNamespace, bucketID)
 	}
 	return nil
+}
+
+func policyAllowsObjectStore(policies []unstructured.Unstructured, objectStore string) bool {
+	for _, policy := range policies {
+		entries, found, err := unstructured.NestedSlice(
+			policy.Object, "spec", cositypes.ObjectStoreAccessPolicyAllowedObjectStoreField)
+		if err != nil || !found {
+			continue
+		}
+		for _, entry := range entries {
+			values, ok := entry.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			name, nameOK := values["name"].(string)
+			namespace, namespaceOK := values["namespace"].(string)
+			if nameOK && namespaceOK && namespace+"/"+name == objectStore {
+				return true
+			}
+		}
+	}
+	return false
 }

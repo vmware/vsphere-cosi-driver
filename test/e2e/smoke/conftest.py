@@ -22,6 +22,9 @@ VERSION = "v1alpha2"
 OBJECTSTORE_GROUP = "objectstore.vsan.broadcom.com"
 OBJECTSTORE_VERSION = "v1alpha1"
 OBJECTSTORE_PLURAL = "objectstores"
+POLICY_GROUP = "objectstorage.vsphere.vmware.com"
+POLICY_VERSION = "v1alpha1"
+POLICY_PLURAL = "objectstoreaccesspolicies"
 ADMIN_SECRET_NAME = "vboss-admin-secret"
 SERVICE_SECRET_PREFIX = "svc-cosi-"
 DEFAULT_REGION = "us-east-1"
@@ -33,8 +36,6 @@ class SmokeConfig:
     objectstore_name: str
     objectstore_namespace: str
     objectstore_ref: str
-    allowed_namespaces: list[str]
-    allowed_namespaces_json: str
     service_secret: str
     driver_name: str
     consumer_image: str
@@ -498,25 +499,17 @@ def smoke(cfg, request):
         or cfg.smoke.objectstore_namespace
         or target_namespace
     )
-    allowed_raw = os.environ.get("COSI_ALLOWED_NAMESPACES")
-    if allowed_raw:
-        try:
-            allowed = json.loads(allowed_raw)
-        except json.JSONDecodeError as exc:
-            raise pytest.UsageError("COSI_ALLOWED_NAMESPACES must be a JSON array") from exc
-        if not isinstance(allowed, list) or not all(isinstance(item, str) for item in allowed):
-            raise pytest.UsageError("COSI_ALLOWED_NAMESPACES must be a JSON array of strings")
-    else:
-        allowed = [target_namespace]
-
+    if target_namespace == objectstore_namespace:
+        raise pytest.UsageError(
+            "--target-namespace must differ from --objectstore-namespace; "
+            "the smoke test uses a separate claim namespace"
+        )
     return SmokeConfig(
         system_namespace=os.environ.get("COSI_SYSTEM_NAMESPACE", "vmware-system-cosi"),
         target_namespace=target_namespace,
         objectstore_name=objectstore_name,
         objectstore_namespace=objectstore_namespace,
         objectstore_ref=f"{objectstore_namespace}/{objectstore_name}",
-        allowed_namespaces=allowed,
-        allowed_namespaces_json=json.dumps(allowed, separators=(",", ":")),
         service_secret=f"svc-cosi-{objectstore_namespace}-{objectstore_name}",
         driver_name=cfg.driver.name,
         consumer_image=os.environ.get("COSI_CONSUMER_IMAGE", "amazon/aws-cli:2.27.41"),
@@ -589,7 +582,53 @@ def service_secret(core_v1, custom_objects, smoke):
 
 
 @pytest.fixture(scope="session")
-def bucket_class(custom_objects, smoke, service_secret):
+def objectstore_access_policy(custom_objects, smoke, target_namespace):
+    name = f"pytest-cosi-osap-{uuid.uuid4().hex[:10]}"
+    body = {
+        "apiVersion": f"{POLICY_GROUP}/{POLICY_VERSION}",
+        "kind": "ObjectStoreAccessPolicy",
+        "metadata": {"name": name, "namespace": target_namespace},
+        "spec": {
+            "allowedObjectStore": [{
+                "name": smoke.objectstore_name,
+                "namespace": smoke.objectstore_namespace,
+            }],
+        },
+    }
+    custom_objects.create_namespaced_custom_object(
+        POLICY_GROUP, POLICY_VERSION, target_namespace, POLICY_PLURAL, body
+    )
+    try:
+        yield body
+    finally:
+        try:
+            custom_objects.delete_namespaced_custom_object(
+                POLICY_GROUP, POLICY_VERSION, target_namespace, POLICY_PLURAL, name
+            )
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+        e2e_wait.until(
+            lambda: _policy_deleted(custom_objects, target_namespace, name),
+            f"ObjectStoreAccessPolicy {target_namespace}/{name} deletion",
+            timeout=smoke.timeout,
+        )
+
+
+def _policy_deleted(custom_objects, namespace, name):
+    try:
+        custom_objects.get_namespaced_custom_object(
+            POLICY_GROUP, POLICY_VERSION, namespace, POLICY_PLURAL, name
+        )
+    except ApiException as exc:
+        if exc.status == 404:
+            return True, ""
+        raise
+    return False, f"ObjectStoreAccessPolicy {namespace}/{name} still exists"
+
+
+@pytest.fixture(scope="session")
+def bucket_class(custom_objects, smoke, service_secret, objectstore_access_policy):
     name = f"pytest-cosi-bc-{uuid.uuid4().hex[:10]}"
     body = {
         "apiVersion": f"{GROUP}/{VERSION}",
@@ -600,7 +639,6 @@ def bucket_class(custom_objects, smoke, service_secret):
             "driverName": smoke.driver_name,
             "parameters": {
                 "objectStore": smoke.objectstore_ref,
-                "allowedNamespaces": smoke.allowed_namespaces_json,
             },
         },
     }

@@ -29,6 +29,8 @@ LDFLAGS := -extldflags "-static" -w -s
 COSI_BIN_NAME := vsphere-cosi
 COSI_BIN := $(BIN_OUT)/$(COSI_BIN_NAME).$(GOOS)_$(GOARCH)
 COSI_BIN_FILE := $(notdir $(COSI_BIN))
+CONTROLLER_GEN_VERSION ?= v0.19.0
+CONTROLLER_GEN := $(BIN_OUT)/controller-gen
 
 .PHONY: build
 build:
@@ -38,6 +40,18 @@ build:
 	@mkdir -p '$(BIN_OUT)'
 	@CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags '$(LDFLAGS)' -o $(COSI_BIN) ./cmd/$(COSI_BIN_NAME)
 	@printf '\033[1;32m✔ Binary ready\033[0m  %s\n' '$(COSI_BIN)'
+
+.PHONY: generate generate-crd
+generate: generate-crd
+
+generate-crd: $(CONTROLLER_GEN)
+	@'$(CONTROLLER_GEN)' object:headerFile=hack/boilerplate.go.txt paths=./pkg/apis/objectstoreaccesspolicy/...
+	@'$(CONTROLLER_GEN)' crd paths=./pkg/apis/objectstoreaccesspolicy/... output:crd:dir=./pkg/apis/objectstoreaccesspolicy/config
+	@printf '\033[1;32m✔ ObjectStoreAccessPolicy API and CRD generated\033[0m\n'
+
+$(CONTROLLER_GEN):
+	@mkdir -p '$(BIN_OUT)'
+	@GOBIN='$(abspath $(BIN_OUT))' go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
 
 # Build the binary on the host and only assemble the runtime image in Docker. This keeps Go's
 # module and compiler caches on the host instead of repopulating them in a container build.
