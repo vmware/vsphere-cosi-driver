@@ -30,22 +30,6 @@ import (
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
-func TestParseAllowedNamespaces(t *testing.T) {
-	got, err := parseAllowedNamespaces(`["team-a","team-b"]`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 2 {
-		t.Fatalf("got %v, want two namespaces", got)
-	}
-
-	for _, value := range []string{"", "[]", `["team_a"]`, `["team-a","team-a"]`, "team-a"} {
-		if _, err := parseAllowedNamespaces(value); err == nil {
-			t.Errorf("parseAllowedNamespaces(%q) succeeded", value)
-		}
-	}
-}
-
 func TestBucketClaimAuthorizer(t *testing.T) {
 	parameters := testBucketParameters()
 	bucket := &unstructured.Unstructured{Object: map[string]interface{}{
@@ -56,8 +40,7 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 		},
 		"spec": map[string]interface{}{
 			"parameters": map[string]interface{}{
-				cositypes.ParameterObjectStore:       parameters[cositypes.ParameterObjectStore],
-				cositypes.ParameterAllowedNamespaces: parameters[cositypes.ParameterAllowedNamespaces],
+				cositypes.ParameterObjectStore: parameters[cositypes.ParameterObjectStore],
 			},
 			"bucketClaimRef": map[string]interface{}{
 				"namespace": "team-a",
@@ -65,11 +48,24 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 			},
 		},
 	}}
-	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), bucket)
+	policy := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": cositypes.ObjectStoreAccessPolicyGroup + "/" + cositypes.ObjectStoreAccessPolicyVersion,
+		"kind":       "ObjectStoreAccessPolicy",
+		"metadata": map[string]interface{}{
+			"name":      "objectstore-access",
+			"namespace": "team-a",
+		},
+		"spec": map[string]interface{}{
+			cositypes.ObjectStoreAccessPolicyAllowedObjectStoreField: []interface{}{
+				map[string]interface{}{"name": "store-a", "namespace": "team-a"},
+			},
+		},
+	}}
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), bucket, policy)
 	authorizer := NewBucketClaimAuthorizer(client)
 
 	if err := authorizer.Authorize(context.Background(), testBucket, testAccessParameters()); err != nil {
-		t.Fatalf("allowed namespace rejected: %v", err)
+		t.Fatalf("allowed ObjectStore rejected: %v", err)
 	}
 
 	bucket.Object["spec"].(map[string]interface{})["bucketClaimRef"].(map[string]interface{})["namespace"] = "team-c"
@@ -79,6 +75,19 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 	err := authorizer.Authorize(context.Background(), testBucket, testAccessParameters())
 	if got := status.Code(err); got != codes.PermissionDenied {
 		t.Fatalf("code = %v (%v), want %v", got, err, codes.PermissionDenied)
+	}
+
+	bucket.Object["spec"].(map[string]interface{})["bucketClaimRef"].(map[string]interface{})["namespace"] = "team-a"
+	if _, err := client.Resource(bucketGVR).Update(context.Background(), bucket, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Resource(objectStoreAccessPolicyGVR).Namespace("team-a").Delete(
+		context.Background(), "objectstore-access", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	err = authorizer.Authorize(context.Background(), testBucket, testAccessParameters())
+	if got := status.Code(err); got != codes.PermissionDenied {
+		t.Fatalf("code = %v (%v), want %v for missing policy", got, err, codes.PermissionDenied)
 	}
 
 	requestParameters := testAccessParameters()

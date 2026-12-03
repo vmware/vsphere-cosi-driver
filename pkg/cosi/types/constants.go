@@ -46,9 +46,13 @@ const (
 	// ParameterObjectStore names the ObjectStore (namespace/name); the reference
 	// selects svc-cosi-<namespace>-<name> in the driver's namespace.
 	ParameterObjectStore = "objectStore"
-	// ParameterAllowedNamespaces is a JSON-encoded array of Kubernetes namespaces
-	// allowed to create BucketClaims from a BucketClass.
-	ParameterAllowedNamespaces = "allowedNamespaces"
+
+	// ObjectStoreAccessPolicyGroup identifies the vSphere COSI policy API.
+	ObjectStoreAccessPolicyGroup                   = "objectstorage.vsphere.vmware.com"
+	ObjectStoreAccessPolicyVersion                 = "v1alpha1"
+	ObjectStoreAccessPolicyResource                = "objectstoreaccesspolicies"
+	ObjectStoreAccessPolicyName                    = "objectstore-access"
+	ObjectStoreAccessPolicyAllowedObjectStoreField = "allowedObjectStore"
 
 	DefaultNamespace    = "vmware-system-cosi"
 	ServiceSecretPrefix = "svc-cosi"
