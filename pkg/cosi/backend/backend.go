@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
 )
 
-// Errors returned by a Backend. Anything else is treated as retryable.
+// Errors returned by an ObjectStoreBackend. Anything else is treated as retryable.
 var (
 	ErrNotFound       = errors.New("not found")
 	ErrAlreadyExists  = errors.New("already exists")
@@ -38,8 +38,8 @@ var (
 	ErrBadCredentials = errors.New("credentials not accepted")
 )
 
-// Backend is one object store, seen as its account root user.
-type Backend interface {
+// ObjectStoreBackend is one object store, seen as its account root user.
+type ObjectStoreBackend interface {
 	S3Endpoint() string
 	Region() string
 
@@ -63,9 +63,9 @@ type Backend interface {
 	Probe(ctx context.Context, credential store.Credential, bucket string) error
 }
 
-// Provider returns the Backend for a request. It returns an error wrapping
+// Provider returns the ObjectStoreBackend for a request. It returns an error wrapping
 // store.ErrNotFound when the selected ObjectStore has no svc-cosi credential,
 // and one wrapping store.ErrNotReady while that credential is incomplete.
 type Provider interface {
-	Backend(ctx context.Context, parameters map[string]string) (Backend, error)
+	ForObjectStore(ctx context.Context, parameters map[string]string) (ObjectStoreBackend, error)
 }

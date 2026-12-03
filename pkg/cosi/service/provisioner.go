@@ -92,7 +92,7 @@ func NewProvisionerServer(
 	return s
 }
 
-func bucketInfo(be backend.Backend, bucket string) *cosi.BucketInfo {
+func bucketInfo(be backend.ObjectStoreBackend, bucket string) *cosi.BucketInfo {
 	return &cosi.BucketInfo{S3: &cosi.S3BucketInfo{
 		BucketName: bucket,
 		Endpoint:   be.S3Endpoint(),

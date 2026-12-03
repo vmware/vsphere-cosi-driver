@@ -49,22 +49,22 @@ type provider struct {
 	resolver store.ServiceResolver
 }
 
-// NewProvider returns a Provider that builds an SDK-backed Backend from the svc-cosi
+// NewProvider returns a Provider that builds an SDK-backed ObjectStoreBackend from the svc-cosi
 // credential on every call, so a rotated key is picked up at once.
 func NewProvider(resolver store.ServiceResolver) Provider {
 	return &provider{resolver: resolver}
 }
 
-func (p *provider) Backend(ctx context.Context, parameters map[string]string) (Backend, error) {
+func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]string) (ObjectStoreBackend, error) {
 	cfg, err := p.resolver.Resolve(ctx, parameters)
 	if err != nil {
 		return nil, err
 	}
-	return NewBackend(cfg)
+	return NewObjectStoreBackend(cfg)
 }
 
-// NewBackend builds a Backend for the given svc-cosi credential.
-func NewBackend(cfg *store.ServiceConfig) (Backend, error) {
+// NewObjectStoreBackend builds an ObjectStoreBackend for the given svc-cosi credential.
+func NewObjectStoreBackend(cfg *store.ServiceConfig) (ObjectStoreBackend, error) {
 	client, err := newHTTPClient(cfg.CA)
 	if err != nil {
 		return nil, err

@@ -207,11 +207,11 @@ func (f *fakeBackend) Probe(_ context.Context, credential store.Credential, _ st
 }
 
 type fakeProvider struct {
-	backend backend.Backend
+	backend backend.ObjectStoreBackend
 	err     error
 }
 
-func (p *fakeProvider) Backend(context.Context, map[string]string) (backend.Backend, error) {
+func (p *fakeProvider) ForObjectStore(context.Context, map[string]string) (backend.ObjectStoreBackend, error) {
 	return p.backend, p.err
 }
 
