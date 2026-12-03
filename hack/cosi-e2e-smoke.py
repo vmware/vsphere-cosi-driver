@@ -338,7 +338,12 @@ class Smoke:
         namespace = metadata.get("namespace")
         reference = f"{namespace}/{name}" if namespace else name
         self.step(f"Apply {kind} CR (create/update): {reference}")
-        print(textwrap.indent(json.dumps(resource, indent=2), "   "))
+        displayed = json.loads(json.dumps(resource))
+        if kind == "BucketAccess":
+            for bucket_claim in displayed.get("spec", {}).get("bucketClaims", []):
+                if "accessSecretName" in bucket_claim:
+                    bucket_claim["accessSecretName"] = "<hidden>"
+        print(textwrap.indent(json.dumps(displayed, indent=2), "   "))
         self.kube.apply(resource)
         self.ok(f"{kind} CR applied: {reference}")
 
@@ -398,7 +403,7 @@ class Smoke:
     def secret_value(secret: dict, key: str) -> str:
         encoded = secret.get("data", {}).get(key)
         if not encoded:
-            raise SmokeError(f"Secret {secret['metadata']['name']} is missing key {key}")
+            raise SmokeError(f"service Secret is missing required key: {key}")
         return base64.b64decode(encoded).decode()
 
     def objectstore_info(self) -> tuple[str, str, str, str]:
@@ -777,7 +782,7 @@ sleep 3600'''
         self.phase("14/14", "Verify final service Secret state")
         if self.service_secret_created:
             if self.kube.exists("secret", self.service_secret, self.system_namespace):
-                raise SmokeError(f"service Secret still exists: {self.system_namespace}/{self.service_secret}")
+                raise SmokeError("service Secret still exists after cleanup")
             self.ok("service Secret deleted")
         elif not self.kube.exists("secret", self.service_secret, self.system_namespace):
             raise SmokeError("existing service Secret was deleted")
