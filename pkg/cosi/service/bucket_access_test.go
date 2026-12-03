@@ -26,11 +26,18 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/backend"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
 )
+
+type denyingAccessAuthorizer struct{}
+
+func (denyingAccessAuthorizer) Authorize(context.Context, string, map[string]string) error {
+	return status.Error(codes.PermissionDenied, "bucket denied")
+}
 
 func grantRequest(modes ...cosi.AccessMode_Mode) *cosi.DriverGrantBucketAccessRequest {
 	for len(modes) < 3 {
@@ -338,7 +345,7 @@ func TestGrantMissingBucketCreatesNoUser(t *testing.T) {
 
 func TestGrantRejectsUnauthorizedBucket(t *testing.T) {
 	f := newFixture()
-	f.srv.authorizer = denyingBucketAuthorizer{}
+	f.srv.authorizer = denyingAccessAuthorizer{}
 
 	_, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest())
 	wantCode(t, err, codes.PermissionDenied)
@@ -460,7 +467,7 @@ func TestRevokeDoesNotRequireCurrentBucketAuthorization(t *testing.T) {
 
 	// A policy can be removed before the BucketAccess is deleted. Revoke must
 	// still clean up the backend user and stored credential rather than leaking them.
-	f.srv.authorizer = denyingBucketAuthorizer{}
+	f.srv.authorizer = denyingAccessAuthorizer{}
 	if _, err := f.srv.DriverRevokeBucketAccess(context.Background(), revokeRequest()); err != nil {
 		t.Fatalf("revoke must not depend on current authorization: %v", err)
 	}
