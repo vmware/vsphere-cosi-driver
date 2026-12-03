@@ -55,7 +55,7 @@ func (driver *vsphereCOSIDriver) Run(ctx context.Context, endpoint string) error
 	go func() {
 		defer close(done)
 		<-ctx.Done()
-		driver.log.Info("shutting down")
+		driver.log.Infow("shutting down", "reason", "context canceled")
 		server.GracefulStop()
 	}()
 
