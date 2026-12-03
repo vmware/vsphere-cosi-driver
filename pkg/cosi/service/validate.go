@@ -65,7 +65,7 @@ func validateManagedBucket(name string) error {
 }
 
 func validateUserName(name string) error {
-	if !userNameRE.MatchString(name) {
+	if !userNameRE.MatchString(name) || len(validation.IsDNS1123Subdomain(name)) > 0 {
 		return invalid("%q is not %q followed by 1 to %d characters of [a-z0-9.-]",
 			name, cositypes.UserPrefix, cositypes.MaxUserNameLength-len(cositypes.UserPrefix))
 	}
