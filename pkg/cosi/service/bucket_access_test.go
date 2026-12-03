@@ -77,7 +77,7 @@ func TestGenerateBucketAccessID(t *testing.T) {
 		t.Errorf("phase 1 must not touch the backend: %v", f.be.calls)
 	}
 
-	for _, name := range []string{"", "user", "ba-", "ba-UPPER", strings.Repeat("a", 65)} {
+	for _, name := range []string{"", "user", "ba-", "ba-UPPER", "ba-a-", "ba-a..b", strings.Repeat("a", 65)} {
 		_, err := f.srv.DriverGenerateBucketAccessId(context.Background(), &cosi.DriverGenerateBucketAccessIdRequest{
 			AccountName: name,
 		})
@@ -189,6 +189,28 @@ func TestGrantRepeatReturnsStoredKey(t *testing.T) {
 	}
 	if len(f.be.users[testUser].keys) != 1 {
 		t.Errorf("want exactly one key, got %d", len(f.be.users[testUser].keys))
+	}
+}
+
+func TestGrantRepeatRemovesStrayKeys(t *testing.T) {
+	f := newFixture()
+	if _, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest(cosi.AccessMode_READ_WRITE)); err != nil {
+		t.Fatal(err)
+	}
+	f.be.users[testUser].keys["AKIASTRAY"] = "stray-secret"
+	f.be.calls = nil
+
+	if _, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest(cosi.AccessMode_READ_WRITE)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.be.users[testUser].keys["AKIASTRAY"]; ok {
+		t.Error("a repeat grant must remove an unowned key")
+	}
+	if len(f.be.users[testUser].keys) != 1 {
+		t.Errorf("want exactly one key, got %d", len(f.be.users[testUser].keys))
+	}
+	if f.be.count("CreateAccessKey") != 0 {
+		t.Errorf("a repeat grant must not mint a key: %v", f.be.calls)
 	}
 }
 
@@ -314,6 +336,17 @@ func TestGrantMissingBucketCreatesNoUser(t *testing.T) {
 	}
 }
 
+func TestGrantRejectsUnauthorizedBucket(t *testing.T) {
+	f := newFixture()
+	f.srv.authorizer = denyingBucketAuthorizer{}
+
+	_, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest())
+	wantCode(t, err, codes.PermissionDenied)
+	if len(f.be.users) != 0 {
+		t.Error("an unauthorized grant must not create a backend user")
+	}
+}
+
 func TestGrantRejectsBadRequests(t *testing.T) {
 	f := newFixture()
 	cases := map[string]func(*cosi.DriverGrantBucketAccessRequest){
@@ -419,16 +452,35 @@ func TestRevokeHalfGoneUser(t *testing.T) {
 	}
 }
 
+func TestRevokeDoesNotRequireCurrentBucketAuthorization(t *testing.T) {
+	f := newFixture()
+	if _, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest()); err != nil {
+		t.Fatal(err)
+	}
+
+	// A policy can be removed before the BucketAccess is deleted. Revoke must
+	// still clean up the backend user and stored credential rather than leaking them.
+	f.srv.authorizer = denyingBucketAuthorizer{}
+	if _, err := f.srv.DriverRevokeBucketAccess(context.Background(), revokeRequest()); err != nil {
+		t.Fatalf("revoke must not depend on current authorization: %v", err)
+	}
+	if len(f.be.users) != 0 {
+		t.Error("the backend user must be removed")
+	}
+	if _, ok := f.creds.data[testUser]; ok {
+		t.Error("the stored credential must be removed")
+	}
+}
+
 func TestRevokeWhenObjectStoreIsGone(t *testing.T) {
 	f := newFixture()
 	f.creds.data[testUser] = store.Credential{AccessKeyID: "AKIA0001", SecretKey: "x"}
 	f.prov.err = fmt.Errorf("secret svc-cosi: %w", store.ErrNotFound)
 
-	if _, err := f.srv.DriverRevokeBucketAccess(context.Background(), revokeRequest()); err != nil {
-		t.Fatalf("a gone ObjectStore must succeed: %v", err)
-	}
-	if len(f.creds.data) != 0 {
-		t.Error("the stored credential must still be removed")
+	_, err := f.srv.DriverRevokeBucketAccess(context.Background(), revokeRequest())
+	wantCode(t, err, codes.Unavailable)
+	if _, ok := f.creds.data[testUser]; !ok {
+		t.Fatal("the stored credential must stay until backend access is available")
 	}
 }
 

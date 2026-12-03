@@ -53,6 +53,14 @@ func (s *ProvisionerServer) ensureCredential(
 		keys, err := be.ListAccessKeys(ctx, user)
 		switch {
 		case err == nil && slices.Contains(keys, stored.AccessKeyID):
+			for _, id := range keys {
+				if id == stored.AccessKeyID {
+					continue
+				}
+				if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
+					return nil, fail(err)
+				}
+			}
 			// Repeat grant: keep the key, put the policy back in case someone edited it.
 			if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
 				return nil, fail(err)
@@ -268,8 +276,9 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
-	bucketIDs, err := revokedBucketIDs(req.GetBuckets())
-	if err != nil {
+	// Validate the recorded bucket IDs, but do not re-authorize them. A policy may
+	// be removed before its BucketAccess is deleted; cleanup must still complete.
+	if _, err := revokedBucketIDs(req.GetBuckets()); err != nil {
 		return nil, err
 	}
 
@@ -277,20 +286,8 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
-	if errors.Is(err, store.ErrNotFound) {
-		// The svc-cosi credential goes with the ObjectStore, so there is nothing to
-		// revoke. This is decided by the credential's absence, never by reachability.
-		s.log.Infow("service credential is absent; treating access as gone with its ObjectStore",
-			"user", user)
-		return &cosi.DriverRevokeBucketAccessResponse{}, s.creds.Delete(ctx, user)
-	}
 	if err != nil {
 		return nil, fail(err)
-	}
-	for _, bucketID := range bucketIDs {
-		if err := s.authorizeBucket(ctx, bucketID, req.GetParameters()); err != nil {
-			return nil, err
-		}
 	}
 
 	keys, err := be.ListAccessKeys(ctx, user)
