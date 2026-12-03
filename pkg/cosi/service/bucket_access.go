@@ -159,10 +159,8 @@ func (s *ProvisionerServer) DriverGenerateBucketAccessId(
 	if err := validateUserName(account); err != nil {
 		return nil, err
 	}
-	if protocol := req.GetProtocol(); protocol != nil {
-		if err := validateS3Protocol(protocol); err != nil {
-			return nil, err
-		}
+	if protocol := req.GetProtocol(); protocol != nil && protocol.GetType() != cosi.ObjectProtocol_S3 {
+		return nil, invalid("protocol %q is not supported, only S3 is", protocol.GetType())
 	}
 	if authentication := req.GetAuthenticationType(); authentication != nil && authentication.GetType() != cosi.AuthenticationType_KEY {
 		return nil, invalid("authentication type %q is not supported, use Key", authentication.GetType())
