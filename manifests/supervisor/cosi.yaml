@@ -3,6 +3,81 @@ apiVersion: v1
 metadata:
   name: vmware-system-cosi
 ---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: objectstoreaccesspolicies.objectstorage.vsphere.vmware.com
+spec:
+  group: objectstorage.vsphere.vmware.com
+  names:
+    kind: ObjectStoreAccessPolicy
+    listKind: ObjectStoreAccessPolicyList
+    plural: objectstoreaccesspolicies
+    shortNames:
+    - osap
+    singular: objectstoreaccesspolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ObjectStoreAccessPolicy is the Schema for the objectstoreaccesspolicies
+          API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ObjectStoreAccessPolicySpec defines which ObjectStores may be used by
+              BucketClaims in the policy namespace.
+            properties:
+              allowedObjectStore:
+                description: AllowedObjectStore lists the ObjectStores allowed for
+                  this namespace.
+                items:
+                  description: ObjectStoreReference identifies an ObjectStore by namespace
+                    and name.
+                  properties:
+                    name:
+                      description: Name is the ObjectStore name.
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: Namespace is the ObjectStore namespace.
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  type: object
+                minItems: 1
+                type: array
+            required:
+            - allowedObjectStore
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+---
 kind: ServiceAccount
 apiVersion: v1
 metadata:
@@ -23,10 +98,17 @@ rules:
   - apiGroups: ["objectstorage.k8s.io"]
     resources: ["buckets/finalizers", "bucketaccesses/finalizers"]
     verbs: ["update"]
-  # The sidecar writes BucketAccess Secrets in workload namespaces.
+  - apiGroups: ["objectstorage.vsphere.vmware.com"]
+    resources: ["objectstoreaccesspolicies"]
+    verbs: ["get", "list", "watch"]
+  # Sidecar: BucketAccess Secrets in arbitrary workload namespaces. The driver
+  # reads service Secrets and writes credential Secrets in vmware-system-cosi;
+  # its list/watch access is granted by the namespaced Role below.
+  # TODO(G8): split the sidecar and driver ServiceAccounts so this remaining
+  # cross-namespace Secret access is not inherited by the driver.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list", "watch", "create", "update", "delete"]
+    verbs: ["get", "create", "update", "delete"]
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
@@ -45,6 +127,30 @@ subjects:
 roleRef:
   kind: ClusterRole
   name: vsphere-cosi-controller-role
+  apiGroup: rbac.authorization.k8s.io
+---
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: vsphere-cosi-controller-secret-role
+  namespace: vmware-system-cosi
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: vsphere-cosi-controller-secret-binding
+  namespace: vmware-system-cosi
+subjects:
+  - kind: ServiceAccount
+    name: vsphere-cosi-controller
+    namespace: vmware-system-cosi
+roleRef:
+  kind: Role
+  name: vsphere-cosi-controller-secret-role
   apiGroup: rbac.authorization.k8s.io
 ---
 kind: Deployment
@@ -112,6 +218,13 @@ spec:
           env:
             - name: COSI_ENDPOINT
               value: "unix:///var/lib/cosi/cosi.sock"
+            # The pod uses host networking, so the driver reaches the API server the same
+            # way the sidecar does. It reads svc-cosi-<objectstore-namespace>-<objectstore> Secrets and keeps
+            # the credential store (cosi-cred-ba-<UID>) in this namespace.
+            - name: KUBERNETES_SERVICE_HOST
+              value: "127.0.0.1"
+            - name: KUBERNETES_SERVICE_PORT
+              value: "6443"
             - name: GOMEMLIMIT
               value: "4500MiB"
           imagePullPolicy: "IfNotPresent"

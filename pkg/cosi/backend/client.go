@@ -1,0 +1,275 @@
+/*
+Copyright 2026 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package backend
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
+)
+
+const requestTimeout = 30 * time.Second
+
+type awsBackend struct {
+	cfg  *store.ServiceConfig
+	http *http.Client
+	iam  *iam.Client
+	s3   *s3.Client
+}
+
+type provider struct {
+	resolver store.ServiceResolver
+}
+
+// NewProvider returns a Provider that builds an SDK-backed ObjectStoreBackend from the svc-cosi
+// credential on every call, so a rotated key is picked up at once.
+func NewProvider(resolver store.ServiceResolver) Provider {
+	return &provider{resolver: resolver}
+}
+
+func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]string) (ObjectStoreBackend, error) {
+	cfg, err := p.resolver.Resolve(ctx, parameters)
+	if err != nil {
+		return nil, err
+	}
+	return NewObjectStoreBackend(cfg)
+}
+
+// NewObjectStoreBackend builds an ObjectStoreBackend for the given svc-cosi credential.
+func NewObjectStoreBackend(cfg *store.ServiceConfig) (ObjectStoreBackend, error) {
+	client, err := newHTTPClient(cfg.CA)
+	if err != nil {
+		return nil, err
+	}
+	b := &awsBackend{cfg: cfg, http: client}
+	b.iam = iam.NewFromConfig(b.awsConfig(cfg.AccessKey, cfg.SecretKey), func(o *iam.Options) {
+		o.BaseEndpoint = aws.String(cfg.IAMEndpoint)
+	})
+	b.s3 = b.newS3(cfg.AccessKey, cfg.SecretKey)
+	return b, nil
+}
+
+func newHTTPClient(ca []byte) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if len(ca) > 0 {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(ca) {
+			return nil, fmt.Errorf("%s has no valid PEM certificate", "ca.crt")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+	return &http.Client{Transport: transport, Timeout: requestTimeout}, nil
+}
+
+func (b *awsBackend) awsConfig(accessKey, secretKey string) aws.Config {
+	return aws.Config{
+		Region:      b.cfg.Region,
+		Credentials: credentials.NewStaticCredentialsProvider(accessKey, secretKey, ""),
+		HTTPClient:  b.http,
+	}
+}
+
+// newS3 builds a path-style S3 client for one object store.
+func (b *awsBackend) newS3(accessKey, secretKey string) *s3.Client {
+	return s3.NewFromConfig(b.awsConfig(accessKey, secretKey), func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(b.cfg.S3Endpoint)
+		o.UsePathStyle = true
+		// Checksums only where an operation requires them.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	})
+}
+
+func (b *awsBackend) S3Endpoint() string { return b.cfg.S3Endpoint }
+func (b *awsBackend) Region() string     { return b.cfg.Region }
+
+func (b *awsBackend) CreateBucket(ctx context.Context, bucket string) error {
+	input := &s3.CreateBucketInput{Bucket: aws.String(bucket)}
+	if b.cfg.Region != "" && b.cfg.Region != "us-east-1" {
+		input.CreateBucketConfiguration = &s3types.CreateBucketConfiguration{
+			LocationConstraint: s3types.BucketLocationConstraint(b.cfg.Region),
+		}
+	}
+
+	_, err := b.s3.CreateBucket(ctx, input)
+	if code(err) == "BucketAlreadyOwnedByYou" {
+		return nil
+	}
+	// Some S3-compatible backends use BucketAlreadyExists for both an
+	// already-owned bucket and a name owned by another account. Confirm
+	// ownership before deciding whether the request is idempotent.
+	if code(err) == "BucketAlreadyExists" {
+		exists, probeErr := b.BucketExists(ctx, bucket)
+		if probeErr == nil && exists {
+			return nil
+		}
+	}
+	return classify(err)
+}
+
+func (b *awsBackend) DeleteBucket(ctx context.Context, bucket string) error {
+	_, err := b.s3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(bucket)})
+	return classify(err)
+}
+
+func (b *awsBackend) BucketExists(ctx context.Context, bucket string) (bool, error) {
+	_, err := b.s3.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(classify(err), ErrNotFound) {
+		return false, nil
+	}
+	return false, classify(err)
+}
+
+func (b *awsBackend) CreateUser(ctx context.Context, user string) error {
+	_, err := b.iam.CreateUser(ctx, &iam.CreateUserInput{UserName: aws.String(user)})
+	return classify(err)
+}
+
+func (b *awsBackend) DeleteUser(ctx context.Context, user string) error {
+	_, err := b.iam.DeleteUser(ctx, &iam.DeleteUserInput{UserName: aws.String(user)})
+	return classify(err)
+}
+
+func (b *awsBackend) PutUserPolicy(ctx context.Context, user, policyName, document string) error {
+	_, err := b.iam.PutUserPolicy(ctx, &iam.PutUserPolicyInput{
+		UserName:       aws.String(user),
+		PolicyName:     aws.String(policyName),
+		PolicyDocument: aws.String(document),
+	})
+	return classify(err)
+}
+
+func (b *awsBackend) DeleteUserPolicy(ctx context.Context, user, policyName string) error {
+	_, err := b.iam.DeleteUserPolicy(ctx, &iam.DeleteUserPolicyInput{
+		UserName:   aws.String(user),
+		PolicyName: aws.String(policyName),
+	})
+	return classify(err)
+}
+
+func (b *awsBackend) ListAccessKeys(ctx context.Context, user string) ([]string, error) {
+	out, err := b.iam.ListAccessKeys(ctx, &iam.ListAccessKeysInput{UserName: aws.String(user)})
+	if err != nil {
+		return nil, classify(err)
+	}
+	ids := make([]string, 0, len(out.AccessKeyMetadata))
+	for _, key := range out.AccessKeyMetadata {
+		ids = append(ids, aws.ToString(key.AccessKeyId))
+	}
+	return ids, nil
+}
+
+func (b *awsBackend) CreateAccessKey(ctx context.Context, user string) (store.Credential, error) {
+	out, err := b.iam.CreateAccessKey(ctx, &iam.CreateAccessKeyInput{UserName: aws.String(user)})
+	if err != nil {
+		return store.Credential{}, classify(err)
+	}
+	if out.AccessKey == nil || out.AccessKey.AccessKeyId == nil || out.AccessKey.SecretAccessKey == nil {
+		return store.Credential{}, errors.New("CreateAccessKey returned no key")
+	}
+	return store.Credential{
+		AccessKeyID: aws.ToString(out.AccessKey.AccessKeyId),
+		SecretKey:   aws.ToString(out.AccessKey.SecretAccessKey),
+	}, nil
+}
+
+func (b *awsBackend) DeleteAccessKey(ctx context.Context, user, accessKeyID string) error {
+	_, err := b.iam.DeleteAccessKey(ctx, &iam.DeleteAccessKeyInput{
+		UserName:    aws.String(user),
+		AccessKeyId: aws.String(accessKeyID),
+	})
+	return classify(err)
+}
+
+// Probe lists instead of using HeadBucket: a HEAD reply has no body, so a key the store
+// does not know yet (403 InvalidAccessKeyId) looks the same as a known key that may
+// not list (403 AccessDenied).
+func (b *awsBackend) Probe(ctx context.Context, credential store.Credential, bucket string) error {
+	_, err := b.newS3(credential.AccessKeyID, credential.SecretKey).ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket:  aws.String(bucket),
+		MaxKeys: aws.Int32(1),
+	})
+	return classify(err)
+}
+
+func code(err error) string {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.ErrorCode()
+	}
+	return ""
+}
+
+// classify maps an SDK error to one of the package errors. The original message is
+// kept. Unrecognized errors come back unchanged and count as retryable.
+func classify(err error) error {
+	if err == nil {
+		return nil
+	}
+	var sentinel error
+	switch code(err) {
+	case "NoSuchEntity", "NoSuchBucket", "NotFound", "NoSuchKey":
+		sentinel = ErrNotFound
+	case "EntityAlreadyExists":
+		sentinel = ErrAlreadyExists
+	case "LimitExceeded", "TooManyBuckets", "QuotaExceeded":
+		sentinel = ErrLimitExceeded
+	case "BucketNotEmpty":
+		sentinel = ErrBucketNotEmpty
+	case "BucketAlreadyExists":
+		sentinel = ErrBucketTaken
+	case "AccessDenied", "AllAccessDisabled", "Forbidden":
+		sentinel = ErrAccessDenied
+	case "InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidClientTokenId", "AuthorizationHeaderMalformed":
+		sentinel = ErrBadCredentials
+	default:
+		switch httpStatusCode(err) {
+		case 403:
+			sentinel = ErrAccessDenied
+		case 404:
+			sentinel = ErrNotFound
+		default:
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %s", sentinel, err.Error())
+}
+
+func httpStatusCode(err error) int {
+	var responseErr *smithyhttp.ResponseError
+	if errors.As(err, &responseErr) {
+		return responseErr.HTTPStatusCode()
+	}
+	return 0
+}
