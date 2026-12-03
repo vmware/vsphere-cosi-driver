@@ -317,6 +317,15 @@ class Smoke:
     def secret(self, name: str, namespace: str) -> dict:
         return self.kube.json(["-n", namespace, "get", "secret", name])
 
+    def supervisor_cluster_id(self) -> str:
+        namespace = self.kube.json(["get", "namespace", self.objectstore_namespace])
+        cluster_id = namespace.get("metadata", {}).get("labels", {}).get("vSphereClusterID", "")
+        if not cluster_id:
+            raise SmokeError(
+                f"ObjectStore namespace {self.objectstore_namespace!r} has no vSphereClusterID label"
+            )
+        return cluster_id
+
     def write_policy(self) -> None:
         resource = {
             "apiVersion": f"{POLICY_GROUP}/{POLICY_VERSION}",
@@ -541,14 +550,26 @@ class Smoke:
         for namespace in [self.system_namespace, self.objectstore_namespace]:
             if not self.kube.exists("namespace", namespace):
                 raise SmokeError(f"namespace not found: {namespace}")
+        cluster_id = self.supervisor_cluster_id()
         if not self.kube.exists("namespace", self.target_namespace):
             self.kube.apply({
                 "apiVersion": "v1",
                 "kind": "Namespace",
-                "metadata": {"name": self.target_namespace},
+                "metadata": {
+                    "name": self.target_namespace,
+                    "labels": {"vSphereClusterID": cluster_id},
+                },
             })
             self.target_namespace_created = True
             self.wait("test namespace created", lambda: self.kube.exists("namespace", self.target_namespace))
+        else:
+            target = self.kube.json(["get", "namespace", self.target_namespace])
+            target_cluster_id = target.get("metadata", {}).get("labels", {}).get("vSphereClusterID", "")
+            if target_cluster_id != cluster_id:
+                raise SmokeError(
+                    f"test namespace {self.target_namespace!r} must have "
+                    f"vSphereClusterID={cluster_id!r}"
+                )
         for crd in [
             "objectstoreaccesspolicies.objectstorage.vsphere.vmware.com",
             "bucketclasses.objectstorage.k8s.io",

@@ -526,12 +526,31 @@ def custom_objects(api_client):
 @pytest.fixture(scope="session")
 def target_namespace(core_v1, smoke):
     created = False
+    objectstore_namespace = core_v1.read_namespace(smoke.objectstore_namespace)
+    cluster_id = (objectstore_namespace.metadata.labels or {}).get("vSphereClusterID")
+    if not cluster_id:
+        pytest.fail(
+            f"ObjectStore namespace {smoke.objectstore_namespace!r} has no vSphereClusterID label",
+            pytrace=False,
+        )
     try:
-        core_v1.read_namespace(smoke.target_namespace)
+        target = core_v1.read_namespace(smoke.target_namespace)
+        target_cluster_id = (target.metadata.labels or {}).get("vSphereClusterID")
+        if target_cluster_id != cluster_id:
+            pytest.fail(
+                f"target namespace {smoke.target_namespace!r} must have "
+                f"vSphereClusterID={cluster_id!r}",
+                pytrace=False,
+            )
     except ApiException as exc:
         if exc.status != 404:
             raise
-        core_v1.create_namespace(client.V1Namespace(metadata=client.V1ObjectMeta(name=smoke.target_namespace)))
+        core_v1.create_namespace(client.V1Namespace(
+            metadata=client.V1ObjectMeta(
+                name=smoke.target_namespace,
+                labels={"vSphereClusterID": cluster_id},
+            )
+        ))
         created = True
 
     try:
