@@ -55,11 +55,11 @@ func (driver *vsphereCOSIDriver) Run(ctx context.Context, endpoint string) error
 	go func() {
 		defer close(done)
 		<-ctx.Done()
-		driver.log.Info("shutting down")
+		driver.log.Infow("shutting down", "reason", "context canceled")
 		server.GracefulStop()
 	}()
 
-	driver.log.Infof("serving COSI driver %q on %s", cositypes.Name, endpoint)
+	driver.log.Infow("serving COSI driver", "name", cositypes.Name, "endpoint", endpoint)
 	if err := server.Serve(listener); err != nil {
 		return fmt.Errorf("gRPC server failed: %w", err)
 	}

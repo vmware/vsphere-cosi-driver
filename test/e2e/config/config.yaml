@@ -10,3 +10,8 @@ driver:
 controller:
   namespace: kube-system
   deployment: cosi-controller
+smoke:
+  # Set this to the ObjectStore name for `make test-e2e ARGS="-m smoke"`.
+  objectstore_name: ""
+  objectstore_namespace: ""
+  target_namespace: smoke-os-1-ns

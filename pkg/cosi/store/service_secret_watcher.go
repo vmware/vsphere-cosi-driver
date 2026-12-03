@@ -35,9 +35,10 @@ import (
 // svc-cosi Secrets in the driver's namespace. It deliberately logs only
 // metadata and key names; credential values are never written to logs.
 type ServiceSecretWatcher struct {
-	factory  informers.SharedInformerFactory
-	informer cache.SharedIndexInformer
-	log      *zap.SugaredLogger
+	namespace string
+	factory   informers.SharedInformerFactory
+	informer  cache.SharedIndexInformer
+	log       *zap.SugaredLogger
 }
 
 // NewServiceSecretWatcher watches only the driver's namespace. Resolution still
@@ -50,7 +51,12 @@ func NewServiceSecretWatcher(client kubernetes.Interface, namespace string, log 
 	factory := informers.NewSharedInformerFactoryWithOptions(client, 10*time.Minute,
 		informers.WithNamespace(namespace))
 	informer := factory.Core().V1().Secrets().Informer()
-	watcher := &ServiceSecretWatcher{factory: factory, informer: informer, log: log}
+	watcher := &ServiceSecretWatcher{
+		namespace: namespace,
+		factory:   factory,
+		informer:  informer,
+		log:       log,
+	}
 	_, _ = informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    watcher.add,
 		UpdateFunc: watcher.update,
@@ -64,10 +70,10 @@ func (w *ServiceSecretWatcher) Start(ctx context.Context) {
 	w.factory.Start(ctx.Done())
 	go func() {
 		if !cache.WaitForCacheSync(ctx.Done(), w.informer.HasSynced) {
-			w.log.Warn("service Secret watcher stopped before initial sync")
+			w.log.Warnw("service Secret watcher stopped before initial sync", "namespace", w.namespace)
 			return
 		}
-		w.log.Info("service Secret watcher synced")
+		w.log.Infow("service Secret watcher synced", "namespace", w.namespace)
 	}()
 }
 
