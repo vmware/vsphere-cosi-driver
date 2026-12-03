@@ -128,11 +128,20 @@ func validateObjectStoreRef(ref string) error {
 	return nil
 }
 
+// validateS3Protocol validates a request with one explicit protocol. The
+// driver supports S3 only.
+func validateS3Protocol(protocol *cosi.ObjectProtocol) error {
+	if protocol.GetType() != cosi.ObjectProtocol_S3 {
+		return invalid("protocol %q is not supported, only S3 is", protocol.GetType())
+	}
+	return nil
+}
+
 // validateProtocols accepts S3 only. An empty list defaults to S3.
 func validateProtocols(protocols []*cosi.ObjectProtocol) error {
 	for _, protocol := range protocols {
-		if protocol.GetType() != cosi.ObjectProtocol_S3 {
-			return invalid("protocol %q is not supported, only S3 is", protocol.GetType())
+		if err := validateS3Protocol(protocol); err != nil {
+			return err
 		}
 	}
 	return nil
