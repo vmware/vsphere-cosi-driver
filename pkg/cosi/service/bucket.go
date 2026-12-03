@@ -47,7 +47,7 @@ func (s *ProvisionerServer) DriverGenerateBucketId(
 	if err := s.authorizeBucket(ctx, req.GetName(), req.GetParameters()); err != nil {
 		return nil, err
 	}
-	if _, err := s.backends.Backend(ctx, req.GetParameters()); err != nil {
+	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
 		return nil, fail(err)
 	}
 	return &cosi.DriverGenerateBucketIdResponse{BucketId: req.GetName()}, nil
@@ -76,7 +76,7 @@ func (s *ProvisionerServer) DriverCreateBucket(
 	unlock := s.locks.lock("bucket/" + bucket)
 	defer unlock()
 
-	be, err := s.backends.Backend(ctx, req.GetParameters())
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -109,7 +109,7 @@ func (s *ProvisionerServer) DriverGetBucket(
 	if err := validateProtocols(req.GetProtocols()); err != nil {
 		return nil, err
 	}
-	be, err := s.backends.Backend(ctx, req.GetParameters())
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -146,7 +146,7 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	unlock := s.locks.lock("bucket/" + bucket)
 	defer unlock()
 
-	be, err := s.backends.Backend(ctx, req.GetParameters())
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
 		return nil, fail(err)
 	}

@@ -30,7 +30,7 @@ import (
 func newTestBackend(t *testing.T, handler http.Handler) (*awsBackend, func()) {
 	t.Helper()
 	server := httptest.NewServer(handler)
-	backend, err := NewBackend(&store.ServiceConfig{
+	backend, err := NewObjectStoreBackend(&store.ServiceConfig{
 		AccessKey:   "access",
 		SecretKey:   "secret",
 		IAMEndpoint: server.URL,
@@ -57,7 +57,7 @@ func TestCreateBucketUsesRegionConstraint(t *testing.T) {
 	}))
 	defer server.Close()
 
-	be, err := NewBackend(&store.ServiceConfig{
+	be, err := NewObjectStoreBackend(&store.ServiceConfig{
 		AccessKey:   "access",
 		SecretKey:   "secret",
 		IAMEndpoint: server.URL,
