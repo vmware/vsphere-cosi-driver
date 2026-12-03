@@ -32,11 +32,12 @@ type Driver interface {
 }
 
 type vsphereCOSIDriver struct {
-	log *zap.SugaredLogger
+	log         *zap.SugaredLogger
+	provisioner cosi.ProvisionerServer
 }
 
-func NewDriver(log *zap.SugaredLogger) Driver {
-	return &vsphereCOSIDriver{log: log}
+func NewDriver(log *zap.SugaredLogger, provisioner cosi.ProvisionerServer) Driver {
+	return &vsphereCOSIDriver{log: log, provisioner: provisioner}
 }
 
 func (driver *vsphereCOSIDriver) Run(ctx context.Context, endpoint string) error {
@@ -47,7 +48,7 @@ func (driver *vsphereCOSIDriver) Run(ctx context.Context, endpoint string) error
 
 	server := grpc.NewServer()
 	cosi.RegisterIdentityServer(server, &IdentityServer{})
-	cosi.RegisterProvisionerServer(server, &ProvisionerServer{})
+	cosi.RegisterProvisionerServer(server, driver.provisioner)
 
 	// Serve returns before GracefulStop finishes draining in-flight RPCs.
 	done := make(chan struct{})

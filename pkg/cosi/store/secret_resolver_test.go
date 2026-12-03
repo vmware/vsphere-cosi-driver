@@ -1,0 +1,98 @@
+/*
+Copyright 2026 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package store
+
+import (
+	"context"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+	"testing"
+
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
+)
+
+func TestServiceSecretResolverUsesObjectStoreNamespaceAndName(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-store-a-ns-store-a", Namespace: cositypes.DefaultNamespace},
+		Data: map[string][]byte{
+			cositypes.ServiceKeyAccessKey:   []byte("A"),
+			cositypes.ServiceKeySecretKey:   []byte("S"),
+			cositypes.ServiceKeyIAMEndpoint: []byte("https://iam.example"),
+			cositypes.ServiceKeyS3Endpoint:  []byte("https://s3.example"),
+		},
+	})
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+
+	cfg, err := resolver.Resolve(context.Background(), map[string]string{
+		cositypes.ParameterObjectStore: "store-a-ns/store-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AccessKey != "A" || cfg.IAMEndpoint != "https://iam.example" || cfg.S3Endpoint != "https://s3.example" {
+		t.Errorf("unexpected service config: %+v", cfg)
+	}
+}
+
+func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *testing.T) {
+	client := fake.NewSimpleClientset(
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-team-a-store-a", Namespace: cositypes.DefaultNamespace},
+			Data: map[string][]byte{
+				cositypes.ServiceKeyAccessKey:   []byte("A"),
+				cositypes.ServiceKeySecretKey:   []byte("S"),
+				cositypes.ServiceKeyIAMEndpoint: []byte("https://iam-a.example"),
+				cositypes.ServiceKeyS3Endpoint:  []byte("https://s3-a.example"),
+			},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-team-b-store-a", Namespace: cositypes.DefaultNamespace},
+			Data: map[string][]byte{
+				cositypes.ServiceKeyAccessKey:   []byte("B"),
+				cositypes.ServiceKeySecretKey:   []byte("T"),
+				cositypes.ServiceKeyIAMEndpoint: []byte("https://iam-b.example"),
+				cositypes.ServiceKeyS3Endpoint:  []byte("https://s3-b.example"),
+			},
+		},
+	)
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+
+	for ref, want := range map[string]string{
+		"team-a/store-a": "A",
+		"team-b/store-a": "B",
+	} {
+		cfg, err := resolver.Resolve(context.Background(), map[string]string{
+			cositypes.ParameterObjectStore: ref,
+		})
+		if err != nil {
+			t.Fatalf("resolve %q: %v", ref, err)
+		}
+		if cfg.AccessKey != want {
+			t.Errorf("resolve %q returned access key %q, want %q", ref, cfg.AccessKey, want)
+		}
+	}
+}
+
+func TestServiceSecretResolverRejectsInvalidReference(t *testing.T) {
+	resolver := NewServiceSecretResolver(fake.NewSimpleClientset().CoreV1().Secrets(cositypes.DefaultNamespace))
+	if _, err := resolver.Resolve(context.Background(), map[string]string{
+		cositypes.ParameterObjectStore: "store-a",
+	}); err == nil {
+		t.Fatal("expected invalid ObjectStore reference")
+	}
+}
