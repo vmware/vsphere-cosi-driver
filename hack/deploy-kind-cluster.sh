@@ -56,7 +56,7 @@ SIDECAR_WANT=""
 DRIVER_NS="vmware-system-cosi"
 DRIVER_DEPLOY="vsphere-cosi-controller"
 DRIVER_IMAGE="vsphere-cosi"
-DRIVER_PATHS=(cmd pkg go.mod go.sum images/driver/Dockerfile.dev)
+DRIVER_PATHS=(Makefile cmd pkg go.mod go.sum images/driver/Dockerfile.dev)
 BACKEND_SECRET="vsphere-cosi-s3-backend"
 MINIO_NS="minio"
 WRAPPER_DIR="${ROOT}/.build/deploy-kind-cluster"
@@ -339,9 +339,7 @@ KUSTOMIZATION
 build_driver_image() {
   local arch
   arch="$(node_arch)"
-  run_quiet make -C "${ROOT}" build GOOS=linux GOARCH="${arch}"
-  run_quiet docker build -f "${ROOT}/images/driver/Dockerfile.dev" \
-    --build-arg BINARY="vsphere-cosi.linux_${arch}" --tag "$1" "${ROOT}/.build/bin"
+  run_quiet make -C "${ROOT}" dev-image GOOS=linux GOARCH="${arch}" DEV_IMAGE="$1"
 }
 
 # Applies hack/kind (driver, sidecar, MinIO). Images are only built when missing; the apply
