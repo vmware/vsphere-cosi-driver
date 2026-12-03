@@ -18,6 +18,8 @@ package service
 
 import "testing"
 
+// TestWithBucketClaimAuthorizer verifies that the provisioner option installs
+// the authorizer used by bucket operations.
 func TestWithBucketClaimAuthorizer(t *testing.T) {
 	authorizer := denyingBucketAuthorizer{}
 	server := &ProvisionerServer{}
