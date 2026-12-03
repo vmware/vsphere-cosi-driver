@@ -53,7 +53,7 @@ func (s *ProvisionerServer) DriverGenerateBucketAccessId(
 	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
-	if _, err := s.backends.Backend(ctx, req.GetParameters()); err != nil {
+	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
 		return nil, fail(err)
 	}
 	return &cosi.DriverGenerateBucketAccessIdResponse{AccountId: account}, nil
@@ -102,7 +102,7 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	unlock := s.locks.lock("user/" + user)
 	defer unlock()
 
-	be, err := s.backends.Backend(ctx, req.GetParameters())
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -146,7 +146,7 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 // is created last, so a key never exists without its policy.
 func (s *ProvisionerServer) ensureCredential(
 	ctx context.Context,
-	be backend.Backend,
+	be backend.ObjectStoreBackend,
 	user, document, fingerprint string) (*store.Credential, error) {
 
 	stored, err := s.creds.Get(ctx, user)
@@ -214,7 +214,7 @@ func (s *ProvisionerServer) ensureCredential(
 // is tested on AccessDenied instead, which still proves the key is recognized.
 func (s *ProvisionerServer) probe(
 	ctx context.Context,
-	be backend.Backend,
+	be backend.ObjectStoreBackend,
 	credential store.Credential,
 	accesses []policy.BucketAccess) error {
 
@@ -276,7 +276,7 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	unlock := s.locks.lock("user/" + user)
 	defer unlock()
 
-	be, err := s.backends.Backend(ctx, req.GetParameters())
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if errors.Is(err, store.ErrNotFound) {
 		// The svc-cosi credential goes with the ObjectStore, so there is nothing to
 		// revoke. This is decided by the credential's absence, never by reachability.
