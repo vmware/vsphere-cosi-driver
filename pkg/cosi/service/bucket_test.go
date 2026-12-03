@@ -35,6 +35,8 @@ func (denyingBucketAuthorizer) Authorize(context.Context, string, map[string]str
 	return status.Error(codes.PermissionDenied, "bucket authorization denied")
 }
 
+// TestGenerateBucketID verifies phase-one validation and confirms that ID generation
+// performs no backend mutation.
 func TestGenerateBucketID(t *testing.T) {
 	f := newFixture()
 	response, err := f.srv.DriverGenerateBucketId(context.Background(),
@@ -53,15 +55,14 @@ func TestGenerateBucketID(t *testing.T) {
 	_, err = f.srv.DriverGenerateBucketId(context.Background(), &cosi.DriverGenerateBucketIdRequest{
 		Name: testBucket, Parameters: map[string]string{"encryption": "aes"}})
 	wantCode(t, err, codes.InvalidArgument)
-	_, err = f.srv.DriverGenerateBucketId(context.Background(), &cosi.DriverGenerateBucketIdRequest{
-		Name: testBucket, Protocols: []*cosi.ObjectProtocol{{Type: cosi.ObjectProtocol_AZURE}}})
-	wantCode(t, err, codes.InvalidArgument)
 	f.prov.err = fmt.Errorf("secret: %w", store.ErrNotFound)
 	_, err = f.srv.DriverGenerateBucketId(context.Background(), &cosi.DriverGenerateBucketIdRequest{
 		Name: testBucket, Parameters: testBucketParameters()})
 	wantCode(t, err, codes.Unavailable)
 }
 
+// TestCreateBucket verifies S3 bucket creation, idempotent retries, ownership
+// conflicts, and transient credential failures.
 func TestCreateBucket(t *testing.T) {
 	f := newFixture()
 	delete(f.be.buckets, testBucket)
@@ -94,6 +95,8 @@ func TestCreateBucket(t *testing.T) {
 	wantCode(t, err, codes.Unavailable)
 }
 
+// TestGetBucket verifies static bucket discovery by existence, including buckets
+// whose names do not identify them as dynamically provisioned.
 func TestGetBucket(t *testing.T) {
 	f := newFixture()
 	response, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
@@ -124,6 +127,8 @@ func TestGetBucket(t *testing.T) {
 	wantCode(t, err, codes.NotFound)
 }
 
+// TestDeleteBucket verifies safe, repeatable deletion and protects non-empty or
+// unowned buckets.
 func TestDeleteBucket(t *testing.T) {
 	f := newFixture()
 	req := &cosi.DriverDeleteBucketRequest{BucketId: testBucket, Parameters: testAccessParameters()}

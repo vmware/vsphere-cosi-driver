@@ -97,3 +97,9 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 		t.Fatalf("code = %v (%v), want %v", got, err, codes.InvalidArgument)
 	}
 }
+
+func TestNewBucketClaimAuthorizerNilClient(t *testing.T) {
+	if authorizer := NewBucketClaimAuthorizer(nil); authorizer != nil {
+		t.Fatalf("nil client returned an authorizer: %T", authorizer)
+	}
+}

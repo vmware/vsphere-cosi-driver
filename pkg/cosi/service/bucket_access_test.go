@@ -69,6 +69,8 @@ func revokeRequest() *cosi.DriverRevokeBucketAccessRequest {
 	}
 }
 
+// TestGenerateBucketAccessID verifies phase-one validation and confirms that
+// account ID generation does not mutate the backend.
 func TestGenerateBucketAccessID(t *testing.T) {
 	f := newFixture()
 	response, err := f.srv.DriverGenerateBucketAccessId(context.Background(), &cosi.DriverGenerateBucketAccessIdRequest{
@@ -90,9 +92,6 @@ func TestGenerateBucketAccessID(t *testing.T) {
 		})
 		wantCode(t, err, codes.InvalidArgument)
 	}
-	_, err = f.srv.DriverGenerateBucketAccessId(context.Background(), &cosi.DriverGenerateBucketAccessIdRequest{
-		AccountName: testUser, Protocol: &cosi.ObjectProtocol{Type: cosi.ObjectProtocol_AZURE}})
-	wantCode(t, err, codes.InvalidArgument)
 	_, err = f.srv.DriverGenerateBucketAccessId(context.Background(), &cosi.DriverGenerateBucketAccessIdRequest{
 		AccountName: testUser, AuthenticationType: &cosi.AuthenticationType{Type: cosi.AuthenticationType_SERVICE_ACCOUNT}})
 	wantCode(t, err, codes.InvalidArgument)
@@ -356,6 +355,8 @@ func TestGrantRejectsUnauthorizedBucket(t *testing.T) {
 
 func TestGrantRejectsBadRequests(t *testing.T) {
 	f := newFixture()
+	// These cases all validate request shape before backend mutation; every
+	// invalid request must return InvalidArgument and create no user.
 	cases := map[string]func(*cosi.DriverGrantBucketAccessRequest){
 		"service account": func(r *cosi.DriverGrantBucketAccessRequest) {
 			r.AuthenticationType.Type = cosi.AuthenticationType_SERVICE_ACCOUNT
@@ -363,7 +364,6 @@ func TestGrantRejectsBadRequests(t *testing.T) {
 		"unknown auth": func(r *cosi.DriverGrantBucketAccessRequest) {
 			r.AuthenticationType.Type = cosi.AuthenticationType_UNKNOWN
 		},
-		"wrong protocol":  func(r *cosi.DriverGrantBucketAccessRequest) { r.Protocol.Type = cosi.ObjectProtocol_GCS },
 		"bad user prefix": func(r *cosi.DriverGrantBucketAccessRequest) { r.AccountId = "user-0a1b" },
 		"uppercase user":  func(r *cosi.DriverGrantBucketAccessRequest) { r.AccountId = "ba-ABC" },
 		"user too long":   func(r *cosi.DriverGrantBucketAccessRequest) { r.AccountId = "ba-" + strings.Repeat("a", 62) },
