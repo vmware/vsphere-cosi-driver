@@ -32,6 +32,113 @@ import (
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
+// ensureCredential brings the backend user to "has policy, has one key that is stored".
+// Each step tolerates being repeated, so a crash at any point resumes cleanly. The key
+// is created last, so a key never exists without its policy.
+func (s *ProvisionerServer) ensureCredential(
+	ctx context.Context,
+	be backend.ObjectStoreBackend,
+	user, document, fingerprint string) (*store.Credential, error) {
+
+	stored, err := s.creds.Get(ctx, user)
+	if err != nil && !store.IsNotFound(err) {
+		return nil, fail(err)
+	}
+
+	if stored != nil {
+		if stored.GrantFingerprint != fingerprint {
+			return nil, status.Errorf(codes.AlreadyExists,
+				"BucketAccess %q already exists with incompatible parameters", user)
+		}
+		keys, err := be.ListAccessKeys(ctx, user)
+		switch {
+		case err == nil && slices.Contains(keys, stored.AccessKeyID):
+			// Repeat grant: keep the key, put the policy back in case someone edited it.
+			if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
+				return nil, fail(err)
+			}
+			return stored, nil
+		case err != nil && !errors.Is(err, backend.ErrNotFound):
+			return nil, fail(err)
+		}
+		s.log.Warnw("stored key is not in the ObjectStore; issuing a replacement",
+			"user", user)
+	}
+
+	if err := be.CreateUser(ctx, user); err != nil && !errors.Is(err, backend.ErrAlreadyExists) {
+		return nil, fail(err)
+	}
+	if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
+		return nil, fail(err)
+	}
+
+	// Nobody holds a key for this user, so any key found now is a stray from a crash
+	// between CreateAccessKey and the store, or a leftover of lost state.
+	strays, err := be.ListAccessKeys(ctx, user)
+	if err != nil {
+		return nil, fail(err)
+	}
+	for _, id := range strays {
+		if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
+			return nil, fail(err)
+		}
+	}
+
+	credential, err := be.CreateAccessKey(ctx, user)
+	if err != nil {
+		return nil, fail(err)
+	}
+	credential.GrantFingerprint = fingerprint
+	if err := s.creds.Put(ctx, user, credential); err != nil {
+		// The key was never delivered. Remove it so it does not linger unowned.
+		if delErr := be.DeleteAccessKey(ctx, user, credential.AccessKeyID); delErr != nil {
+			s.log.Warnw("unable to remove unstored access key", "user", user, "error", delErr)
+		}
+		return nil, fail(err)
+	}
+	s.log.Infow("issued an access key", "user", user)
+	return &credential, nil
+}
+
+// probe waits until the object store accepts the key, so COSI marks the BucketAccess ready only
+// when the workload can actually use it. It lists one bucket. A user that may not list
+// is tested on AccessDenied instead, which still proves the key is recognized.
+func (s *ProvisionerServer) probe(
+	ctx context.Context,
+	be backend.ObjectStoreBackend,
+	credential store.Credential,
+	accesses []policy.BucketAccess) error {
+
+	bucket, mustList := accesses[0].Bucket, accesses[0].NeedsBucketListing()
+	for _, access := range accesses {
+		if access.NeedsBucketListing() {
+			bucket, mustList = access.Bucket, true
+			break
+		}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, s.probeTimeout)
+	defer cancel()
+
+	for {
+		err := be.Probe(probeCtx, credential, bucket)
+		if err == nil || (!mustList && errors.Is(err, backend.ErrAccessDenied)) {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+
+		select {
+		case <-probeCtx.Done():
+			// The key stays stored, so the retry reuses it and mints no second key.
+			return status.Errorf(codes.Unavailable,
+				"the object store has not accepted the new key for bucket %q within %s: %v", bucket, s.probeTimeout, err)
+		case <-time.After(s.probeInterval):
+		}
+	}
+}
+
 // DriverGenerateBucketAccessId is phase 1 of access provisioning. The account
 // name is already a COSI UID-backed, globally unique idempotency key, so use it
 // as the backend account ID without creating any object-store resource.
@@ -139,113 +246,6 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 		})
 	}
 	return response, nil
-}
-
-// ensureCredential brings the backend user to "has policy, has one key that is stored".
-// Each step tolerates being repeated, so a crash at any point resumes cleanly. The key
-// is created last, so a key never exists without its policy.
-func (s *ProvisionerServer) ensureCredential(
-	ctx context.Context,
-	be backend.ObjectStoreBackend,
-	user, document, fingerprint string) (*store.Credential, error) {
-
-	stored, err := s.creds.Get(ctx, user)
-	if err != nil && !store.IsNotFound(err) {
-		return nil, fail(err)
-	}
-
-	if stored != nil {
-		if stored.GrantFingerprint != fingerprint {
-			return nil, status.Errorf(codes.AlreadyExists,
-				"BucketAccess %q already exists with incompatible parameters", user)
-		}
-		keys, err := be.ListAccessKeys(ctx, user)
-		switch {
-		case err == nil && slices.Contains(keys, stored.AccessKeyID):
-			// Repeat grant: keep the key, put the policy back in case someone edited it.
-			if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
-				return nil, fail(err)
-			}
-			return stored, nil
-		case err != nil && !errors.Is(err, backend.ErrNotFound):
-			return nil, fail(err)
-		}
-		s.log.Warnw("stored key is not in the ObjectStore; issuing a replacement",
-			"user", user)
-	}
-
-	if err := be.CreateUser(ctx, user); err != nil && !errors.Is(err, backend.ErrAlreadyExists) {
-		return nil, fail(err)
-	}
-	if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
-		return nil, fail(err)
-	}
-
-	// Nobody holds a key for this user, so any key found now is a stray from a crash
-	// between CreateAccessKey and the store, or a leftover of lost state.
-	strays, err := be.ListAccessKeys(ctx, user)
-	if err != nil {
-		return nil, fail(err)
-	}
-	for _, id := range strays {
-		if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return nil, fail(err)
-		}
-	}
-
-	credential, err := be.CreateAccessKey(ctx, user)
-	if err != nil {
-		return nil, fail(err)
-	}
-	credential.GrantFingerprint = fingerprint
-	if err := s.creds.Put(ctx, user, credential); err != nil {
-		// The key was never delivered. Remove it so it does not linger unowned.
-		if delErr := be.DeleteAccessKey(ctx, user, credential.AccessKeyID); delErr != nil {
-			s.log.Warnw("unable to remove unstored access key", "user", user, "error", delErr)
-		}
-		return nil, fail(err)
-	}
-	s.log.Infow("issued an access key", "user", user)
-	return &credential, nil
-}
-
-// probe waits until the object store accepts the key, so COSI marks the BucketAccess ready only
-// when the workload can actually use it. It lists one bucket. A user that may not list
-// is tested on AccessDenied instead, which still proves the key is recognized.
-func (s *ProvisionerServer) probe(
-	ctx context.Context,
-	be backend.ObjectStoreBackend,
-	credential store.Credential,
-	accesses []policy.BucketAccess) error {
-
-	bucket, mustList := accesses[0].Bucket, accesses[0].NeedsBucketListing()
-	for _, access := range accesses {
-		if access.NeedsBucketListing() {
-			bucket, mustList = access.Bucket, true
-			break
-		}
-	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, s.probeTimeout)
-	defer cancel()
-
-	for {
-		err := be.Probe(probeCtx, credential, bucket)
-		if err == nil || (!mustList && errors.Is(err, backend.ErrAccessDenied)) {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return fail(ctx.Err())
-		}
-
-		select {
-		case <-probeCtx.Done():
-			// The key stays stored, so the retry reuses it and mints no second key.
-			return status.Errorf(codes.Unavailable,
-				"the object store has not accepted the new key for bucket %q within %s: %v", bucket, s.probeTimeout, err)
-		case <-time.After(s.probeInterval):
-		}
-	}
 }
 
 // DriverRevokeBucketAccess removes the user, its keys and its policy, then the stored
