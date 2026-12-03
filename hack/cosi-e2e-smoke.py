@@ -318,6 +318,19 @@ class Smoke:
     def wait_secret_absent(self, name: str, namespace: str, description: str) -> None:
         self.wait(description, lambda: not self.kube.exists("secret", name, namespace))
 
+    def wait_for_service_secret(self) -> None:
+        description = "driver observed service Secret"
+        self.step(description)
+        deadline = time.monotonic() + self.timeout
+        started = time.monotonic()
+        while time.monotonic() < deadline:
+            if self.driver_log_contains(self.service_secret):
+                self.ok(description)
+                return
+            print(f"   waiting ({int(time.monotonic() - started)}s/{self.timeout}s)")
+            time.sleep(self.poll)
+        raise SmokeError("driver did not observe service Secret before timeout")
+
     def apply_cr(self, resource: dict) -> None:
         metadata = resource.get("metadata", {})
         kind = resource.get("kind", "Unknown")
@@ -644,7 +657,7 @@ class Smoke:
         self.pause()
 
         self.phase("3/14", "Wait for the driver to observe the service Secret")
-        self.wait("driver observed service Secret", lambda: self.driver_log_contains(self.service_secret))
+        self.wait_for_service_secret()
         self.pause()
 
         self.phase("4/14", "Create ObjectStoreAccessPolicy")
