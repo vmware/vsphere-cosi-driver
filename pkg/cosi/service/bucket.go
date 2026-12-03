@@ -1,0 +1,165 @@
+/*
+Copyright 2026 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package service
+
+import (
+	"context"
+	"errors"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	cosi "sigs.k8s.io/container-object-storage-interface/proto"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/backend"
+)
+
+// DriverGenerateBucketId is phase 1. It only returns the ID and creates nothing, so a
+// failure here can never leak a backend bucket. COSI passes "bc-" + BucketClaim UID,
+// which is already unique and is the idempotency key.
+func (s *ProvisionerServer) DriverGenerateBucketId(
+	ctx context.Context,
+	req *cosi.DriverGenerateBucketIdRequest) (
+	*cosi.DriverGenerateBucketIdResponse, error) {
+
+	if err := validateBucketClassParameters(req.GetParameters()); err != nil {
+		return nil, err
+	}
+	if err := validateProtocols(req.GetProtocols()); err != nil {
+		return nil, err
+	}
+	if err := validateManagedBucket(req.GetName()); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeBucket(ctx, req.GetName(), req.GetParameters()); err != nil {
+		return nil, err
+	}
+	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
+		return nil, fail(err)
+	}
+	return &cosi.DriverGenerateBucketIdResponse{BucketId: req.GetName()}, nil
+}
+
+// DriverCreateBucket is phase 2. It succeeds when the bucket already exists.
+func (s *ProvisionerServer) DriverCreateBucket(
+	ctx context.Context,
+	req *cosi.DriverCreateBucketRequest) (
+	*cosi.DriverCreateBucketResponse, error) {
+
+	bucket := req.GetBucketId()
+	if err := validateManagedBucket(bucket); err != nil {
+		return nil, err
+	}
+	if err := validateBucketClassParameters(req.GetParameters()); err != nil {
+		return nil, err
+	}
+	if err := validateProtocols(req.GetProtocols()); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeBucket(ctx, bucket, req.GetParameters()); err != nil {
+		return nil, err
+	}
+
+	unlock := s.locks.lock("bucket/" + bucket)
+	defer unlock()
+
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
+	if err != nil {
+		return nil, fail(err)
+	}
+	if err := be.CreateBucket(ctx, bucket); err != nil {
+		return nil, fail(err)
+	}
+	s.log.Infow("bucket is ready", "bucket", bucket)
+	return &cosi.DriverCreateBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil
+}
+
+// DriverGetBucket reports a statically provisioned bucket. Any valid bucket name
+// is allowed; existence is verified against the selected ObjectStore.
+// Dynamic bucket authorization is enforced during Generate/Create/Grant, while
+// static buckets have no COSI Bucket object to authorize against.
+//
+// TODO: Validate the wildcard s3:ListBucket permission against VBOSS and narrow
+// it if static-bucket existence can be checked without exposing every bucket.
+func (s *ProvisionerServer) DriverGetBucket(
+	ctx context.Context,
+	req *cosi.DriverGetBucketRequest) (
+	*cosi.DriverGetBucketResponse, error) {
+
+	bucket := req.GetBucketId()
+	if err := validateBucketName(bucket); err != nil {
+		return nil, err
+	}
+	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+		return nil, err
+	}
+	if err := validateProtocols(req.GetProtocols()); err != nil {
+		return nil, err
+	}
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
+	if err != nil {
+		return nil, fail(err)
+	}
+	exists, err := be.BucketExists(ctx, bucket)
+	if err != nil {
+		return nil, fail(err)
+	}
+	if !exists {
+		return nil, status.Errorf(codes.NotFound, "bucket %q does not exist", bucket)
+	}
+	return &cosi.DriverGetBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil
+}
+
+// DriverDeleteBucket never deletes objects. A bucket that still holds objects is
+// reported as a failed precondition, so data is never removed implicitly.
+func (s *ProvisionerServer) DriverDeleteBucket(
+	ctx context.Context,
+	req *cosi.DriverDeleteBucketRequest) (
+	*cosi.DriverDeleteBucketResponse, error) {
+
+	bucket := req.GetBucketId()
+	if err := validateManagedBucket(bucket); err != nil {
+		return nil, err
+	}
+	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+		return nil, err
+	}
+	// Delete is destructive, so it remains restricted to a COSI Bucket even
+	// though DriverGetBucket supports arbitrary pre-existing bucket names.
+	if err := s.authorizeBucket(ctx, bucket, req.GetParameters()); err != nil {
+		return nil, err
+	}
+
+	unlock := s.locks.lock("bucket/" + bucket)
+	defer unlock()
+
+	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
+	if err != nil {
+		return nil, fail(err)
+	}
+
+	err = be.DeleteBucket(ctx, bucket)
+	switch {
+	case err == nil, errors.Is(err, backend.ErrNotFound):
+		s.log.Infow("bucket is deleted", "bucket", bucket)
+		return &cosi.DriverDeleteBucketResponse{}, nil
+	case errors.Is(err, backend.ErrBucketNotEmpty):
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"bucket %q is not empty, and the driver never deletes objects: empty it first", bucket)
+	default:
+		return nil, fail(err)
+	}
+}
