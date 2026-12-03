@@ -100,7 +100,7 @@ rules:
     verbs: ["update"]
   - apiGroups: ["objectstorage.vsphere.vmware.com"]
     resources: ["objectstoreaccesspolicies"]
-    verbs: ["get"]
+    verbs: ["get", "list"]
   # Sidecar: BucketAccess Secrets in arbitrary workload namespaces. The driver
   # reads service Secrets and writes credential Secrets in vmware-system-cosi;
   # its list/watch access is granted by the namespaced Role below.
