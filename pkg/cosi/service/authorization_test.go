@@ -30,6 +30,8 @@ import (
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
+// TestBucketClaimAuthorizer verifies that access is allowed only when the
+// request's ObjectStore is authorized by the claim namespace policy.
 func TestBucketClaimAuthorizer(t *testing.T) {
 	parameters := testBucketParameters()
 	bucket := &unstructured.Unstructured{Object: map[string]interface{}{
@@ -98,6 +100,8 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 	}
 }
 
+// TestNewBucketClaimAuthorizerNilClient verifies that authorization is
+// disabled when no Kubernetes client is configured.
 func TestNewBucketClaimAuthorizerNilClient(t *testing.T) {
 	if authorizer := NewBucketClaimAuthorizer(nil); authorizer != nil {
 		t.Fatalf("nil client returned an authorizer: %T", authorizer)
