@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import shlex
+import textwrap
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -672,3 +673,157 @@ def bucket_claim(custom_objects, smoke, target_namespace, bucket_class):
     finally:
         _delete_custom(custom_objects, "bucketclaims", name, target_namespace)
         _wait_custom_deleted(custom_objects, "bucketclaims", name, target_namespace, f"BucketClaim {name}", smoke.timeout)
+
+def _wait_secret_deleted(core_v1, name, namespace, what, timeout):
+    def check():
+        try:
+            core_v1.read_namespaced_secret(name, namespace)
+        except ApiException as exc:
+            if exc.status == 404:
+                return True, ""
+            raise
+        return False, f"{what} still exists"
+
+    e2e_wait.until(check, f"{what} deletion", timeout=timeout)
+
+@pytest.fixture(scope="session")
+def bucket_access_class(custom_objects, smoke, service_secret):
+    name = f"pytest-cosi-bac-{uuid.uuid4().hex[:10]}"
+    body = {
+        "apiVersion": f"{GROUP}/{VERSION}",
+        "kind": "BucketAccessClass",
+        "metadata": {"name": name},
+        "spec": {
+            "authenticationType": "Key",
+            "driverName": smoke.driver_name,
+            "parameters": {"objectStore": smoke.objectstore_ref},
+        },
+    }
+    custom_objects.create_cluster_custom_object(GROUP, VERSION, "bucketaccessclasses", body)
+    try:
+        yield _get_custom(custom_objects, "bucketaccessclasses", name)
+    finally:
+        _delete_custom(custom_objects, "bucketaccessclasses", name)
+        _wait_custom_deleted(custom_objects, "bucketaccessclasses", name, None, f"BucketAccessClass {name}", smoke.timeout)
+
+
+@pytest.fixture(scope="session")
+def bucket_access(custom_objects, core_v1, smoke, target_namespace, bucket_claim, bucket_access_class):
+    name = f"pytest-cosi-access-{uuid.uuid4().hex[:10]}"
+    secret_name = f"pytest-cosi-secret-{uuid.uuid4().hex[:10]}"
+    body = {
+        "apiVersion": f"{GROUP}/{VERSION}",
+        "kind": "BucketAccess",
+        "metadata": {"name": name, "namespace": target_namespace},
+        "spec": {
+            "bucketAccessClassName": bucket_access_class["metadata"]["name"],
+            "bucketClaims": [{
+                "bucketClaimName": bucket_claim["metadata"]["name"],
+                "accessSecretName": secret_name,
+                "accessModes": {"objectData": "ReadWrite"},
+            }],
+            "protocol": "S3",
+        },
+    }
+    custom_objects.create_namespaced_custom_object(GROUP, VERSION, target_namespace, "bucketaccesses", body)
+    try:
+        _wait_ready(custom_objects, "bucketaccesses", name, target_namespace, f"BucketAccess {name}", smoke.timeout)
+
+        def secret_ready():
+            try:
+                core_v1.read_namespaced_secret(secret_name, target_namespace)
+                return True, ""
+            except ApiException as exc:
+                if exc.status == 404:
+                    return False, f"Secret {secret_name} does not exist yet"
+                raise
+
+        e2e_wait.until(secret_ready, f"BucketAccess Secret {secret_name}", timeout=smoke.timeout)
+        result = _get_custom(custom_objects, "bucketaccesses", name, target_namespace)
+        result["_access_secret_name"] = secret_name
+        yield result
+    finally:
+        _delete_custom(custom_objects, "bucketaccesses", name, target_namespace)
+        _wait_custom_deleted(custom_objects, "bucketaccesses", name, target_namespace, f"BucketAccess {name}", smoke.timeout)
+        _wait_secret_deleted(core_v1, secret_name, target_namespace, f"BucketAccess Secret {secret_name}", smoke.timeout)
+
+
+@pytest.fixture(scope="session")
+def consumer_pod(core_v1, smoke, target_namespace, bucket_access):
+    name = f"pytest-cosi-consumer-{uuid.uuid4().hex[:10]}"
+    object_key = f"pytest-mounted-secret-{uuid.uuid4().hex}.txt"
+    script = textwrap.dedent("""
+        set -eu
+        mount=/var/run/cosi-access
+        bucket=""
+        key="OBJECT_KEY"
+        cleanup() {
+          if [ -n "$bucket" ]; then
+            aws s3api delete-object --bucket "$bucket" --key "$key" \
+              --endpoint-url "$endpoint" --region "$region" >/dev/null 2>&1 || true
+          fi
+        }
+        trap cleanup EXIT
+        trap 'exit 143' TERM INT
+        mkdir -p /tmp/aws
+        printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n' \
+          "$(cat "$mount/AWS_ACCESS_KEY_ID")" \
+          "$(cat "$mount/AWS_SECRET_ACCESS_KEY")" > /tmp/aws/credentials
+        export AWS_SHARED_CREDENTIALS_FILE=/tmp/aws/credentials
+        bucket=$(cat "$mount/BUCKET_NAME")
+        endpoint=$(cat "$mount/AWS_ENDPOINT_URL")
+        region=$(cat "$mount/AWS_DEFAULT_REGION")
+        printf 'pytest mounted Secret access test\n' > /tmp/payload
+        aws s3api head-bucket --bucket "$bucket" --endpoint-url "$endpoint" --region "$region"
+        aws s3api put-object --bucket "$bucket" --key "$key" --body /tmp/payload \
+          --endpoint-url "$endpoint" --region "$region" >/dev/null
+        size=$(aws s3api head-object --bucket "$bucket" --key "$key" \
+          --endpoint-url "$endpoint" --region "$region" --query ContentLength --output text)
+        echo "Created object: s3://$bucket/$key"
+        echo "Object size: $size bytes"
+        echo 'Mounted BucketAccess Secret authenticated and object verification succeeded'
+        aws s3api delete-object --bucket "$bucket" --key "$key" \
+          --endpoint-url "$endpoint" --region "$region" >/dev/null
+        echo 'Object cleanup succeeded'
+        sleep 3600
+    """).replace("OBJECT_KEY", object_key).strip()
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": name, "namespace": target_namespace},
+        "spec": {
+            "restartPolicy": "Never",
+            "securityContext": {"runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534},
+            "containers": [{
+                "name": "consumer",
+                "image": smoke.consumer_image,
+                "command": ["/bin/sh", "-c", script],
+                "volumeMounts": [{"name": "access-secret", "mountPath": "/var/run/cosi-access", "readOnly": True}],
+            }],
+            "volumes": [{"name": "access-secret", "secret": {"secretName": bucket_access["_access_secret_name"], "defaultMode": 0o440}}],
+        },
+    }
+    core_v1.create_namespaced_pod(target_namespace, pod)
+    try:
+        def ready():
+            current = core_v1.read_namespaced_pod(name, target_namespace)
+            statuses = current.status.container_statuses or []
+            if statuses and statuses[0].ready:
+                return True, ""
+            return False, f"pod phase is {current.status.phase}"
+
+        e2e_wait.until(ready, f"consumer pod {name} to become ready", timeout=smoke.timeout)
+
+        def verified():
+            logs = core_v1.read_namespaced_pod_log(name, target_namespace)
+            return ("object verification succeeded" in logs, "object verification not reported yet")
+
+        e2e_wait.until(verified, f"consumer pod {name} to verify an object", timeout=smoke.timeout)
+        yield core_v1.read_namespaced_pod(name, target_namespace)
+    finally:
+        try:
+            core_v1.delete_namespaced_pod(name, target_namespace, grace_period_seconds=0)
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+        _wait_pod_deleted(core_v1, name, target_namespace, smoke.timeout)
