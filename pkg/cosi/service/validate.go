@@ -17,7 +17,6 @@ limitations under the License.
 package service
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"regexp"
@@ -78,23 +77,18 @@ func validateUserName(name string) error {
 func validateParameters(parameters map[string]string) error {
 	var unknown []string
 	for key := range parameters {
-		if key != cositypes.ParameterObjectStore && key != cositypes.ParameterAllowedNamespaces {
+		if key != cositypes.ParameterObjectStore {
 			unknown = append(unknown, key)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return invalid("unsupported parameters %v, only %q and %q are accepted", unknown,
-			cositypes.ParameterObjectStore, cositypes.ParameterAllowedNamespaces)
+		return invalid("unsupported parameters %v, only %q is accepted", unknown,
+			cositypes.ParameterObjectStore)
 	}
 	if objectStore := strings.TrimSpace(parameters[cositypes.ParameterObjectStore]); objectStore != "" {
 		if err := validateObjectStoreRef(objectStore); err != nil {
 			return err
-		}
-	}
-	if allowed := strings.TrimSpace(parameters[cositypes.ParameterAllowedNamespaces]); allowed != "" {
-		if _, err := parseAllowedNamespaces(allowed); err != nil {
-			return invalid("parameter %q: %v", cositypes.ParameterAllowedNamespaces, err)
 		}
 	}
 	return nil
@@ -106,9 +100,6 @@ func validateBucketClassParameters(parameters map[string]string) error {
 	}
 	if strings.TrimSpace(parameters[cositypes.ParameterObjectStore]) == "" {
 		return invalid("required parameter %q is missing", cositypes.ParameterObjectStore)
-	}
-	if strings.TrimSpace(parameters[cositypes.ParameterAllowedNamespaces]) == "" {
-		return invalid("required parameter %q is missing", cositypes.ParameterAllowedNamespaces)
 	}
 	return nil
 }
@@ -135,28 +126,6 @@ func validateObjectStoreRef(ref string) error {
 		return invalid("ObjectStore name %q is invalid: %s", parts[1], strings.Join(errs, "; "))
 	}
 	return nil
-}
-
-func parseAllowedNamespaces(value string) (map[string]struct{}, error) {
-	var values []string
-	if err := json.Unmarshal([]byte(value), &values); err != nil {
-		return nil, fmt.Errorf("must be a JSON array of namespace names: %w", err)
-	}
-	if len(values) == 0 {
-		return nil, fmt.Errorf("must contain at least one namespace")
-	}
-
-	namespaces := make(map[string]struct{}, len(values))
-	for _, namespace := range values {
-		if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
-			return nil, fmt.Errorf("namespace %q is invalid: %s", namespace, strings.Join(errs, "; "))
-		}
-		if _, exists := namespaces[namespace]; exists {
-			return nil, fmt.Errorf("namespace %q is listed more than once", namespace)
-		}
-		namespaces[namespace] = struct{}{}
-	}
-	return namespaces, nil
 }
 
 // validateProtocols accepts S3 only. An empty list defaults to S3.

@@ -26,7 +26,12 @@ HEADER_LINES="$(wc -l < "${BOILERPLATE}")"
 any_failure=false
 
 for file in $(git ls-files -- '*.go'); do
-  if ! head -n "${HEADER_LINES}" "${file}" \
+  header_start=1
+  if head -n 1 "${file}" | grep -q '^//go:build '; then
+    header_start=3
+  fi
+  header_end=$((header_start + HEADER_LINES - 1))
+  if ! sed -n "${header_start},${header_end}p" "${file}" \
       | sed -E '2s/^Copyright [0-9]{4} /Copyright YEAR /' \
       | cmp -s - "${BOILERPLATE}"; then
     echo "FAIL: ${file} -- missing or malformed license header (see ${BOILERPLATE})"

@@ -60,7 +60,8 @@ func WithProbeInterval(interval time.Duration) Option {
 	return func(s *ProvisionerServer) { s.probeInterval = interval }
 }
 
-// WithBucketClaimAuthorizer enables BucketClass namespace authorization.
+// WithBucketClaimAuthorizer enables ObjectStoreAccessPolicy authorization for
+// BucketClaims.
 func WithBucketClaimAuthorizer(authorizer BucketClaimAuthorizer) Option {
 	return func(s *ProvisionerServer) { s.authorizer = authorizer }
 }

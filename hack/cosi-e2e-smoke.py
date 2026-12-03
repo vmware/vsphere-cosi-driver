@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import time
 import urllib.error
 import urllib.parse
@@ -24,6 +25,10 @@ from typing import Callable
 
 GROUP = "objectstorage.k8s.io"
 VERSION = "v1alpha2"
+POLICY_GROUP = "objectstorage.vsphere.vmware.com"
+POLICY_VERSION = "v1alpha1"
+POLICY_RESOURCE = "objectstoreaccesspolicy"
+POLICY_NAME = "objectstore-access"
 ADMIN_SECRET = "vboss-admin-secret"
 DEFAULT_REGION = "us-east-1"
 DEFAULT_CONSUMER_IMAGE = "amazon/aws-cli:2.27.41"
@@ -244,11 +249,6 @@ class Smoke:
         self.target_namespace = args.namespace
         self.objectstore_namespace = args.objectstore_namespace or args.namespace
         self.objectstore_name = args.objectstore_name
-        self.allowed_namespaces = json.loads(args.allowed_namespaces or json.dumps([self.target_namespace]))
-        if not isinstance(self.allowed_namespaces, list) or not all(
-            isinstance(item, str) for item in self.allowed_namespaces
-        ):
-            raise SmokeError("--allowed-namespaces must be a JSON array of strings")
         self.timeout = args.timeout
         self.poll = args.poll
         self.no_pause = args.yes
@@ -258,6 +258,7 @@ class Smoke:
         self.driver_container = args.driver_container
         self.run_id = f"{time.strftime('%Y%m%d%H%M%S', time.gmtime())}-{os.getpid()}"
         self.service_secret = f"svc-cosi-{self.objectstore_namespace}-{self.objectstore_name}"
+        self.objectstore_access_policy = POLICY_NAME
         self.bucket_class = f"cosi-e2e-bc-{self.run_id}"
         self.bucket_claim = f"cosi-e2e-claim-{self.run_id}"
         self.bucket_access_class = f"cosi-e2e-bac-{self.run_id}"
@@ -267,6 +268,8 @@ class Smoke:
         self.credentials: Credentials | None = None
         self.bootstrap: BootstrapState | None = None
         self.service_secret_created = False
+        self.target_namespace_created = False
+        self.objectstore_access_policy_created = False
         self.bucket_class_created = False
         self.bucket_claim_created = False
         self.bucket_access_class_created = False
@@ -312,8 +315,68 @@ class Smoke:
     def wait_absent(self, resource: str, name: str, namespace: str | None = None) -> None:
         self.wait(f"{resource}/{name} is deleted", lambda: not self.kube.exists(resource, name, namespace))
 
+    def apply_cr(self, resource: dict) -> None:
+        metadata = resource.get("metadata", {})
+        kind = resource.get("kind", "Unknown")
+        name = metadata.get("name", "<unnamed>")
+        namespace = metadata.get("namespace")
+        reference = f"{namespace}/{name}" if namespace else name
+        self.step(f"Apply {kind} CR (create/update): {reference}")
+        print(textwrap.indent(json.dumps(resource, indent=2), "   "))
+        self.kube.apply(resource)
+        self.ok(f"{kind} CR applied: {reference}")
+
     def secret(self, name: str, namespace: str) -> dict:
         return self.kube.json(["-n", namespace, "get", "secret", name])
+
+    def supervisor_cluster_id(self) -> str:
+        namespace = self.kube.json(["get", "namespace", self.objectstore_namespace])
+        cluster_id = namespace.get("metadata", {}).get("labels", {}).get("vSphereClusterID", "")
+        if not cluster_id:
+            raise SmokeError(
+                f"ObjectStore namespace {self.objectstore_namespace!r} has no vSphereClusterID label"
+            )
+        return cluster_id
+
+    def write_policy(self) -> None:
+        resource = {
+            "apiVersion": f"{POLICY_GROUP}/{POLICY_VERSION}",
+            "kind": "ObjectStoreAccessPolicy",
+            "metadata": {
+                "name": self.objectstore_access_policy,
+                "namespace": self.target_namespace,
+            },
+            "spec": {
+                "allowedObjectStore": [{
+                    "name": self.objectstore_name,
+                    "namespace": self.objectstore_namespace,
+                }],
+            },
+        }
+        self.apply_cr(resource)
+        self.objectstore_access_policy_created = True
+        self.wait(
+            "ObjectStoreAccessPolicy persisted (GET)",
+            lambda: self.kube.exists(
+                POLICY_RESOURCE, self.objectstore_access_policy, self.target_namespace
+            ),
+        )
+        current = self.kube.json([
+            "-n", self.target_namespace, "get", POLICY_RESOURCE, self.objectstore_access_policy,
+        ])
+        self.kv("GET resourceVersion", current.get("metadata", {}).get("resourceVersion", "unknown"))
+        events = self.kube.json([
+            "-n", self.target_namespace, "get", "events",
+            "--field-selector",
+            f"involvedObject.kind=ObjectStoreAccessPolicy,"
+            f"involvedObject.name={self.objectstore_access_policy}",
+        ]).get("items", [])
+        if events:
+            for event in events:
+                self.kv("Event", f"{event.get('reason', 'Unknown')}: {event.get('message', '')}")
+        else:
+            self.kv("Event", "none (declarative policy has no controller status)")
+        self.ok("ObjectStoreAccessPolicy is readable from the test namespace")
 
     @staticmethod
     def secret_value(secret: dict, key: str) -> str:
@@ -469,20 +532,56 @@ class Smoke:
             self.wait_absent("bucketclaim", self.bucket_claim, self.target_namespace)
         if self.bucket_class_created:
             self.kube.delete("bucketclass", self.bucket_class)
+        if self.objectstore_access_policy_created:
+            self.kube.delete(
+                POLICY_RESOURCE, self.objectstore_access_policy, self.target_namespace
+            )
+            self.wait_absent(
+                POLICY_RESOURCE, self.objectstore_access_policy, self.target_namespace
+            )
         if self.service_secret_created:
             self.kube.delete("secret", self.service_secret, self.system_namespace)
             self.wait_absent("secret", self.service_secret, self.system_namespace)
+        if self.target_namespace_created:
+            self.kube.delete("namespace", self.target_namespace)
+            self.wait_absent("namespace", self.target_namespace)
         self.cleanup_bootstrap()
 
     def run(self) -> None:
         if not self.objectstore_name:
             raise SmokeError("--objectstore-name or COSI_OBJECT_STORE_NAME is required")
-        self.phase("0/13", "Preflight and generated resource names")
+        self.phase("0/14", "Preflight and generated resource names")
         self.kube.run(["version", "--client"])
-        for namespace in [self.system_namespace, self.target_namespace, self.objectstore_namespace]:
+        if self.target_namespace == self.objectstore_namespace:
+            raise SmokeError(
+                "the test namespace must differ from the ObjectStore namespace; "
+                "pass --namespace and --objectstore-namespace separately"
+            )
+        for namespace in [self.system_namespace, self.objectstore_namespace]:
             if not self.kube.exists("namespace", namespace):
                 raise SmokeError(f"namespace not found: {namespace}")
+        cluster_id = self.supervisor_cluster_id()
+        if not self.kube.exists("namespace", self.target_namespace):
+            self.kube.apply({
+                "apiVersion": "v1",
+                "kind": "Namespace",
+                "metadata": {
+                    "name": self.target_namespace,
+                    "labels": {"vSphereClusterID": cluster_id},
+                },
+            })
+            self.target_namespace_created = True
+            self.wait("test namespace created", lambda: self.kube.exists("namespace", self.target_namespace))
+        else:
+            target = self.kube.json(["get", "namespace", self.target_namespace])
+            target_cluster_id = target.get("metadata", {}).get("labels", {}).get("vSphereClusterID", "")
+            if target_cluster_id != cluster_id:
+                raise SmokeError(
+                    f"test namespace {self.target_namespace!r} must have "
+                    f"vSphereClusterID={cluster_id!r}"
+                )
         for crd in [
+            "objectstoreaccesspolicies.objectstorage.vsphere.vmware.com",
             "bucketclasses.objectstorage.k8s.io",
             "bucketclaims.objectstorage.k8s.io",
             "bucketaccessclasses.objectstorage.k8s.io",
@@ -493,12 +592,25 @@ class Smoke:
         self.kv("Kubernetes context", self.kube.run(["config", "current-context"]).strip())
         self.kv("System namespace", self.system_namespace)
         self.kv("Target namespace", self.target_namespace)
+        self.kv("ObjectStore namespace", self.objectstore_namespace)
         self.kv("ObjectStore reference", f"{self.objectstore_namespace}/{self.objectstore_name}")
         self.kv("Service Secret", f"{self.system_namespace}/{self.service_secret}")
+        self.step("COSI CR plan")
+        self.kv(
+            "ObjectStoreAccessPolicy",
+            f"{self.target_namespace}/{self.objectstore_access_policy} (create/update)",
+        )
+        self.kv("BucketClass", f"{self.bucket_class} (create/update)")
+        self.kv("BucketClaim", f"{self.target_namespace}/{self.bucket_claim} (create/update)")
+        self.kv("BucketAccessClass", f"{self.bucket_access_class} (create/update)")
+        self.kv(
+            "BucketAccess",
+            f"{self.target_namespace}/{self.bucket_access} (create/update)",
+        )
         self.ok("preflight passed")
         self.pause()
 
-        self.phase("1/13", "Bootstrap or read service credentials")
+        self.phase("1/14", "Bootstrap or read service credentials")
         explicit = any([
             self.args.access_key, self.args.secret_key, self.args.iam_endpoint, self.args.s3_endpoint,
             os.environ.get("COSI_ACCESS_KEY"), os.environ.get("COSI_SECRET_KEY"),
@@ -527,43 +639,44 @@ class Smoke:
         self.kv("Region", self.credentials.region)
         self.pause()
 
-        self.phase("2/13", "Verify the service Secret")
+        self.phase("2/14", "Verify the service Secret")
         self.ok(f"service Secret ready: {self.system_namespace}/{self.service_secret}")
         self.pause()
 
-        self.phase("3/13", "Wait for the driver to observe the service Secret")
+        self.phase("3/14", "Wait for the driver to observe the service Secret")
         self.wait(f"driver observed {self.service_secret}", lambda: self.driver_log_contains(self.service_secret))
         self.pause()
 
-        self.phase("4/13", "Create BucketClass")
-        self.kube.apply({
+        self.phase("4/14", "Create ObjectStoreAccessPolicy")
+        self.write_policy()
+        self.pause()
+
+        self.phase("5/14", "Create BucketClass")
+        self.apply_cr({
             "apiVersion": f"{GROUP}/{VERSION}", "kind": "BucketClass",
             "metadata": {"name": self.bucket_class},
             "spec": {"deletionPolicy": "Delete", "driverName": "cosi.vsphere.vmware.com", "parameters": {
                 "objectStore": f"{self.objectstore_namespace}/{self.objectstore_name}",
-                "allowedNamespaces": json.dumps(self.allowed_namespaces, separators=(",", ":")),
             }},
         })
         self.bucket_class_created = True
-        self.ok(f"BucketClass created: {self.bucket_class}")
         self.pause()
 
-        self.phase("5/13", "Create BucketClaim")
-        self.kube.apply({
+        self.phase("6/14", "Create BucketClaim")
+        self.apply_cr({
             "apiVersion": f"{GROUP}/{VERSION}", "kind": "BucketClaim",
             "metadata": {"name": self.bucket_claim, "namespace": self.target_namespace},
             "spec": {"bucketClassName": self.bucket_class, "protocols": ["S3"]},
         })
         self.bucket_claim_created = True
-        self.ok(f"BucketClaim created: {self.target_namespace}/{self.bucket_claim}")
         self.pause()
 
-        self.phase("6/13", "Wait for BucketClaim readiness")
+        self.phase("7/14", "Wait for BucketClaim readiness")
         self.wait("BucketClaim becomes ReadyToUse", self.claim_ready)
         self.pause()
 
-        self.phase("7/13", "Create BucketAccessClass")
-        self.kube.apply({
+        self.phase("8/14", "Create BucketAccessClass")
+        self.apply_cr({
             "apiVersion": f"{GROUP}/{VERSION}", "kind": "BucketAccessClass",
             "metadata": {"name": self.bucket_access_class},
             "spec": {"authenticationType": "Key", "driverName": "cosi.vsphere.vmware.com", "parameters": {
@@ -571,11 +684,10 @@ class Smoke:
             }},
         })
         self.bucket_access_class_created = True
-        self.ok(f"BucketAccessClass created: {self.bucket_access_class}")
         self.pause()
 
-        self.phase("8/13", "Create BucketAccess")
-        self.kube.apply({
+        self.phase("9/14", "Create BucketAccess")
+        self.apply_cr({
             "apiVersion": f"{GROUP}/{VERSION}", "kind": "BucketAccess",
             "metadata": {"name": self.bucket_access, "namespace": self.target_namespace},
             "spec": {"bucketAccessClassName": self.bucket_access_class, "bucketClaims": [{
@@ -584,16 +696,15 @@ class Smoke:
             }], "protocol": "S3"},
         })
         self.bucket_access_created = True
-        self.ok(f"BucketAccess created: {self.target_namespace}/{self.bucket_access}")
         self.pause()
 
-        self.phase("9/13", "Wait for BucketAccess and generated access Secret")
+        self.phase("10/14", "Wait for BucketAccess and generated access Secret")
         self.wait("BucketAccess becomes ReadyToUse", self.access_ready)
         self.wait("BucketAccess Secret is created", lambda: self.kube.exists("secret", self.access_secret, self.target_namespace))
         self.ok(f"access Secret ready: {self.target_namespace}/{self.access_secret}")
         self.pause()
 
-        self.phase("10/13", "Create a pod that mounts the BucketAccess Secret")
+        self.phase("11/14", "Create a pod that mounts the BucketAccess Secret")
         self.object_key = f"pod-mounted-secret-{self.run_id}.txt"
         consumer = f'''set -eu
 mount=/var/run/cosi-access
@@ -636,7 +747,7 @@ sleep 3600'''
         self.ok(f"consumer pod created: {self.target_namespace}/{self.consumer_pod}")
         self.pause()
 
-        self.phase("11/13", "Wait for the pod to write and verify an object")
+        self.phase("12/14", "Wait for the pod to write and verify an object")
         self.wait("consumer pod becomes Ready", self.pod_ready)
         self.wait("consumer pod verifies the object", self.consumer_verified)
         for line in self.kube.logs(self.target_namespace, self.consumer_pod).splitlines():
@@ -645,12 +756,12 @@ sleep 3600'''
         self.ok("object write/read verification passed")
         self.pause()
 
-        self.phase("12/13", "Delete the test object and COSI resources")
+        self.phase("13/14", "Delete the test object and COSI resources")
         self.cleanup()
         self.ok("COSI resources cleaned up")
         self.pause()
 
-        self.phase("13/13", "Verify final service Secret state")
+        self.phase("14/14", "Verify final service Secret state")
         if self.service_secret_created:
             if self.kube.exists("secret", self.service_secret, self.system_namespace):
                 raise SmokeError(f"service Secret still exists: {self.system_namespace}/{self.service_secret}")
@@ -674,7 +785,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--namespace", default=os.environ.get("COSI_TARGET_NAMESPACE", "smoke-os-1-ns"))
     parser.add_argument("--objectstore-name", default=os.environ.get("COSI_OBJECT_STORE_NAME", ""))
     parser.add_argument("--objectstore-namespace", default=os.environ.get("COSI_OBJECTSTORE_NAMESPACE"))
-    parser.add_argument("--allowed-namespaces", default=os.environ.get("COSI_ALLOWED_NAMESPACES"))
     parser.add_argument("--access-key")
     parser.add_argument("--secret-key")
     parser.add_argument("--iam-endpoint")

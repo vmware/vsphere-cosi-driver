@@ -39,8 +39,7 @@ const (
 
 func testBucketParameters() map[string]string {
 	return map[string]string{
-		"objectStore":       "team-a/store-a",
-		"allowedNamespaces": `["team-a"]`,
+		"objectStore": "team-a/store-a",
 	}
 }
 

@@ -3,6 +3,81 @@ apiVersion: v1
 metadata:
   name: vmware-system-cosi
 ---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: objectstoreaccesspolicies.objectstorage.vsphere.vmware.com
+spec:
+  group: objectstorage.vsphere.vmware.com
+  names:
+    kind: ObjectStoreAccessPolicy
+    listKind: ObjectStoreAccessPolicyList
+    plural: objectstoreaccesspolicies
+    shortNames:
+    - osap
+    singular: objectstoreaccesspolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ObjectStoreAccessPolicy is the Schema for the objectstoreaccesspolicies
+          API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ObjectStoreAccessPolicySpec defines which ObjectStores may be used by
+              BucketClaims in the policy namespace.
+            properties:
+              allowedObjectStore:
+                description: AllowedObjectStore lists the ObjectStores allowed for
+                  this namespace.
+                items:
+                  description: ObjectStoreReference identifies an ObjectStore by namespace
+                    and name.
+                  properties:
+                    name:
+                      description: Name is the ObjectStore name.
+                      minLength: 1
+                      type: string
+                    namespace:
+                      description: Namespace is the ObjectStore namespace.
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  type: object
+                minItems: 1
+                type: array
+            required:
+            - allowedObjectStore
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+---
 kind: ServiceAccount
 apiVersion: v1
 metadata:
@@ -23,6 +98,9 @@ rules:
   - apiGroups: ["objectstorage.k8s.io"]
     resources: ["buckets/finalizers", "bucketaccesses/finalizers"]
     verbs: ["update"]
+  - apiGroups: ["objectstorage.vsphere.vmware.com"]
+    resources: ["objectstoreaccesspolicies"]
+    verbs: ["get", "list", "watch"]
   # Sidecar: BucketAccess Secrets in arbitrary workload namespaces. The driver
   # reads service Secrets and writes credential Secrets in vmware-system-cosi;
   # its list/watch access is granted by the namespaced Role below.
