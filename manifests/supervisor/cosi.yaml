@@ -75,6 +75,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: ObjectStoreAccessPolicy is a singleton resource; metadata.name
+            must be 'default'.
+          rule: self.metadata.name == 'default'
     served: true
     storage: true
 ---

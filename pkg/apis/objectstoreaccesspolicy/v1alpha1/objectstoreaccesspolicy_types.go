@@ -42,6 +42,7 @@ type ObjectStoreAccessPolicySpec struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=osap
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default'",message="ObjectStoreAccessPolicy is a singleton resource; metadata.name must be 'default'."
 
 // ObjectStoreAccessPolicy is the Schema for the objectstoreaccesspolicies API.
 type ObjectStoreAccessPolicy struct {

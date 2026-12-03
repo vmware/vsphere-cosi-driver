@@ -52,7 +52,7 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 		"apiVersion": cositypes.ObjectStoreAccessPolicyGroup + "/" + cositypes.ObjectStoreAccessPolicyVersion,
 		"kind":       "ObjectStoreAccessPolicy",
 		"metadata": map[string]interface{}{
-			"name":      "objectstore-access",
+			"name":      "default",
 			"namespace": "team-a",
 		},
 		"spec": map[string]interface{}{
@@ -82,7 +82,7 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := client.Resource(objectStoreAccessPolicyGVR).Namespace("team-a").Delete(
-		context.Background(), "objectstore-access", metav1.DeleteOptions{}); err != nil {
+		context.Background(), "default", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	err = authorizer.Authorize(context.Background(), testBucket, testAccessParameters())

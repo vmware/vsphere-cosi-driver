@@ -51,7 +51,7 @@ const (
 	ObjectStoreAccessPolicyGroup                   = "objectstorage.vsphere.vmware.com"
 	ObjectStoreAccessPolicyVersion                 = "v1alpha1"
 	ObjectStoreAccessPolicyResource                = "objectstoreaccesspolicies"
-	ObjectStoreAccessPolicyName                    = "objectstore-access"
+	ObjectStoreAccessPolicyName                    = "default"
 	ObjectStoreAccessPolicyAllowedObjectStoreField = "allowedObjectStore"
 
 	DefaultNamespace    = "vmware-system-cosi"
