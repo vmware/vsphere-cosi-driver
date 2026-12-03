@@ -315,6 +315,9 @@ class Smoke:
     def wait_absent(self, resource: str, name: str, namespace: str | None = None) -> None:
         self.wait(f"{resource}/{name} is deleted", lambda: not self.kube.exists(resource, name, namespace))
 
+    def wait_secret_absent(self, name: str, namespace: str, description: str) -> None:
+        self.wait(description, lambda: not self.kube.exists("secret", name, namespace))
+
     def apply_cr(self, resource: dict) -> None:
         metadata = resource.get("metadata", {})
         kind = resource.get("kind", "Unknown")
@@ -541,7 +544,7 @@ class Smoke:
             )
         if self.service_secret_created:
             self.kube.delete("secret", self.service_secret, self.system_namespace)
-            self.wait_absent("secret", self.service_secret, self.system_namespace)
+            self.wait_secret_absent(self.service_secret, self.system_namespace, "service Secret is deleted")
         if self.target_namespace_created:
             self.kube.delete("namespace", self.target_namespace)
             self.wait_absent("namespace", self.target_namespace)
@@ -594,7 +597,7 @@ class Smoke:
         self.kv("Target namespace", self.target_namespace)
         self.kv("ObjectStore namespace", self.objectstore_namespace)
         self.kv("ObjectStore reference", f"{self.objectstore_namespace}/{self.objectstore_name}")
-        self.kv("Service Secret", f"{self.system_namespace}/{self.service_secret}")
+        self.kv("Service Secret", "managed by test (name hidden)")
         self.step("COSI CR plan")
         self.kv(
             "ObjectStoreAccessPolicy",
@@ -641,7 +644,7 @@ class Smoke:
         self.pause()
 
         self.phase("3/14", "Wait for the driver to observe the service Secret")
-        self.wait(f"driver observed {self.service_secret}", lambda: self.driver_log_contains(self.service_secret))
+        self.wait("driver observed service Secret", lambda: self.driver_log_contains(self.service_secret))
         self.pause()
 
         self.phase("4/14", "Create ObjectStoreAccessPolicy")
@@ -698,7 +701,7 @@ class Smoke:
         self.phase("10/14", "Wait for BucketAccess and generated access Secret")
         self.wait("BucketAccess becomes ReadyToUse", self.access_ready)
         self.wait("BucketAccess Secret is created", lambda: self.kube.exists("secret", self.access_secret, self.target_namespace))
-        self.ok(f"access Secret ready: {self.target_namespace}/{self.access_secret}")
+        self.ok("access Secret ready")
         self.pause()
 
         self.phase("11/14", "Create a pod that mounts the BucketAccess Secret")
@@ -762,11 +765,11 @@ sleep 3600'''
         if self.service_secret_created:
             if self.kube.exists("secret", self.service_secret, self.system_namespace):
                 raise SmokeError(f"service Secret still exists: {self.system_namespace}/{self.service_secret}")
-            self.ok(f"service Secret deleted: {self.system_namespace}/{self.service_secret}")
+            self.ok("service Secret deleted")
         elif not self.kube.exists("secret", self.service_secret, self.system_namespace):
-            raise SmokeError(f"existing service Secret was deleted: {self.system_namespace}/{self.service_secret}")
+            raise SmokeError("existing service Secret was deleted")
         else:
-            self.ok(f"existing service Secret preserved: {self.system_namespace}/{self.service_secret}")
+            self.ok("existing service Secret preserved")
         self.ok("interactive COSI end-to-end smoke test completed")
 
 
