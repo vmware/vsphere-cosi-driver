@@ -653,7 +653,7 @@ class Smoke:
         self.pause()
 
         self.phase("2/14", "Verify the service Secret")
-        self.ok(f"service Secret ready: {self.system_namespace}/{self.service_secret}")
+        self.ok("service Secret ready")
         self.pause()
 
         self.phase("3/14", "Wait for the driver to observe the service Secret")
