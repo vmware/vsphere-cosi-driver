@@ -45,7 +45,7 @@ build:
 generate: generate-crd
 
 generate-crd: $(CONTROLLER_GEN)
-	@'$(CONTROLLER_GEN)' object:headerFile=hack/boilerplate.go.txt paths=./pkg/apis/objectstoreaccesspolicy/...
+	@'$(CONTROLLER_GEN)' object:headerFile=hack/boilerplate.go.txt,year=2026 paths=./pkg/apis/objectstoreaccesspolicy/...
 	@'$(CONTROLLER_GEN)' crd paths=./pkg/apis/objectstoreaccesspolicy/... output:crd:dir=./pkg/apis/objectstoreaccesspolicy/config
 	@printf '\033[1;32m✔ ObjectStoreAccessPolicy API and CRD generated\033[0m\n'
 
