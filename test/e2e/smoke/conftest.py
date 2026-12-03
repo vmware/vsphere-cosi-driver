@@ -25,6 +25,7 @@ OBJECTSTORE_PLURAL = "objectstores"
 POLICY_GROUP = "objectstorage.vsphere.vmware.com"
 POLICY_VERSION = "v1alpha1"
 POLICY_PLURAL = "objectstoreaccesspolicies"
+POLICY_NAME = "objectstore-access"
 ADMIN_SECRET_NAME = "vboss-admin-secret"
 SERVICE_SECRET_PREFIX = "svc-cosi-"
 DEFAULT_REGION = "us-east-1"
@@ -602,7 +603,7 @@ def service_secret(core_v1, custom_objects, smoke):
 
 @pytest.fixture(scope="session")
 def objectstore_access_policy(custom_objects, smoke, target_namespace):
-    name = f"pytest-cosi-osap-{uuid.uuid4().hex[:10]}"
+    name = POLICY_NAME
     body = {
         "apiVersion": f"{POLICY_GROUP}/{POLICY_VERSION}",
         "kind": "ObjectStoreAccessPolicy",

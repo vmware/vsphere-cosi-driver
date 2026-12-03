@@ -91,12 +91,18 @@ func (a *bucketClaimAuthorizer) Authorize(
 		return status.Errorf(codes.InvalidArgument, "COSI Bucket %q has no BucketClaim namespace", bucketID)
 	}
 	claimNamespace := claimRef["namespace"]
-	policies, err := a.policies.Namespace(claimNamespace).List(ctx, metav1.ListOptions{})
+	policy, err := a.policies.Namespace(claimNamespace).Get(
+		ctx, cositypes.ObjectStoreAccessPolicyName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return status.Errorf(codes.PermissionDenied,
+			"ObjectStore %q is not allowed: ObjectStoreAccessPolicy %q is missing in namespace %q",
+			classParameters[cositypes.ParameterObjectStore], cositypes.ObjectStoreAccessPolicyName, claimNamespace)
+	}
 	if err != nil {
 		return status.Errorf(codes.Unavailable,
 			"unable to read ObjectStoreAccessPolicy in namespace %q: %v", claimNamespace, err)
 	}
-	if !policyAllowsObjectStore(policies.Items, classParameters[cositypes.ParameterObjectStore]) {
+	if !policyAllowsObjectStore(policy, classParameters[cositypes.ParameterObjectStore]) {
 		return status.Errorf(codes.PermissionDenied,
 			"ObjectStore %q is not allowed by ObjectStoreAccessPolicy in namespace %q for bucket %q",
 			classParameters[cositypes.ParameterObjectStore], claimNamespace, bucketID)
@@ -104,23 +110,24 @@ func (a *bucketClaimAuthorizer) Authorize(
 	return nil
 }
 
-func policyAllowsObjectStore(policies []unstructured.Unstructured, objectStore string) bool {
-	for _, policy := range policies {
-		entries, found, err := unstructured.NestedSlice(
-			policy.Object, "spec", cositypes.ObjectStoreAccessPolicyAllowedObjectStoreField)
-		if err != nil || !found {
+func policyAllowsObjectStore(policy *unstructured.Unstructured, objectStore string) bool {
+	if policy == nil {
+		return false
+	}
+	entries, found, err := unstructured.NestedSlice(
+		policy.Object, "spec", cositypes.ObjectStoreAccessPolicyAllowedObjectStoreField)
+	if err != nil || !found {
+		return false
+	}
+	for _, entry := range entries {
+		values, ok := entry.(map[string]interface{})
+		if !ok {
 			continue
 		}
-		for _, entry := range entries {
-			values, ok := entry.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			name, nameOK := values["name"].(string)
-			namespace, namespaceOK := values["namespace"].(string)
-			if nameOK && namespaceOK && namespace+"/"+name == objectStore {
-				return true
-			}
+		name, nameOK := values["name"].(string)
+		namespace, namespaceOK := values["namespace"].(string)
+		if nameOK && namespaceOK && namespace+"/"+name == objectStore {
+			return true
 		}
 	}
 	return false

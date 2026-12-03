@@ -28,6 +28,7 @@ VERSION = "v1alpha2"
 POLICY_GROUP = "objectstorage.vsphere.vmware.com"
 POLICY_VERSION = "v1alpha1"
 POLICY_RESOURCE = "objectstoreaccesspolicy"
+POLICY_NAME = "objectstore-access"
 ADMIN_SECRET = "vboss-admin-secret"
 DEFAULT_REGION = "us-east-1"
 DEFAULT_CONSUMER_IMAGE = "amazon/aws-cli:2.27.41"
@@ -257,7 +258,7 @@ class Smoke:
         self.driver_container = args.driver_container
         self.run_id = f"{time.strftime('%Y%m%d%H%M%S', time.gmtime())}-{os.getpid()}"
         self.service_secret = f"svc-cosi-{self.objectstore_namespace}-{self.objectstore_name}"
-        self.objectstore_access_policy = f"cosi-e2e-osap-{self.run_id}"
+        self.objectstore_access_policy = POLICY_NAME
         self.bucket_class = f"cosi-e2e-bc-{self.run_id}"
         self.bucket_claim = f"cosi-e2e-claim-{self.run_id}"
         self.bucket_access_class = f"cosi-e2e-bac-{self.run_id}"
