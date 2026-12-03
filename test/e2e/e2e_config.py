@@ -24,10 +24,18 @@ class Controller:
 
 
 @dataclass(frozen=True)
+class Smoke:
+    objectstore_name: str = ""
+    objectstore_namespace: str = ""
+    target_namespace: str = "smoke-os-1-ns"
+
+
+@dataclass(frozen=True)
 class Config:
     cluster: Cluster
     driver: Driver
     controller: Controller
+    smoke: Smoke
 
 
 def _section(raw, name, cls):
@@ -46,7 +54,7 @@ def load(path):
         raw = yaml.safe_load(f) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a mapping at the top level")
-    unknown = sorted(set(raw) - {"cluster", "driver", "controller"})
+    unknown = sorted(set(raw) - {"cluster", "driver", "controller", "smoke"})
     if unknown:
         raise ValueError(f"unknown top-level key(s) {unknown}")
     if not (raw.get("cluster") or {}).get("context"):
@@ -55,6 +63,7 @@ def load(path):
         cluster=_section(raw, "cluster", Cluster),
         driver=_section(raw, "driver", Driver),
         controller=_section(raw, "controller", Controller),
+        smoke=_section(raw, "smoke", Smoke),
     )
     return cfg
 

@@ -24,7 +24,13 @@ CI: add `--junitxml=report.xml` through `ARGS`.
 
 ## Config
 
-One YAML file; see `config/config.yaml` and `config/examples/`. Unknown keys are errors, `cluster.context` is required and is the only context used. `--config` only selects the file; nothing else overrides a setting. To test a different driver build, deploy it first (local testbed: `git checkout <ref> && make local-dev`); the suite tests whatever is deployed.
+One YAML file; see `config/config.yaml` and `config/examples/`. Unknown keys are errors,
+`cluster.context` is required and is the only context used. The smoke section holds the
+ObjectStore and target namespace. `--config` selects the file; `--kubeconfig`, `--context`,
+`--objectstore-name`, `--objectstore-namespace`, and `--target-namespace` override its values.
+Environment variables are also supported by the smoke fixtures for CI. To test a different
+driver build, deploy it first (local testbed: `git checkout <ref> && make local-dev`); the suite
+tests whatever is deployed.
 
 For Supervisor, copy `config/examples/supervisor.yaml`, set `cluster.context` and any names that differ in your deployment, and pass it with `CONFIG`. Its names follow the design doc and are not yet verified against a real Supervisor. Examples for other cluster types will be added as they are supported.
 

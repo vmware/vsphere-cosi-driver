@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 
 import pytest
 from kubernetes import client, config as kube_config
@@ -13,21 +14,55 @@ REQUEST_TIMEOUT = 15  # seconds; keeps a dead API from hanging the run
 def pytest_addoption(parser):
     parser.addoption("--config", default=DEFAULT_CONFIG,
                      help="e2e config file (default: config/config.yaml)")
+    parser.addoption("--kubeconfig", default=None,
+                     help="kubeconfig path (overrides cluster.kubeconfig in --config)")
+    parser.addoption("--context", default=None,
+                     help="Kubernetes context (overrides cluster.context in --config)")
+    parser.addoption("--objectstore-name", default=None,
+                     help="ObjectStore name for the COSI smoke tests")
+    parser.addoption("--objectstore-namespace", default=None,
+                     help="ObjectStore namespace for the COSI smoke tests")
+    parser.addoption("--target-namespace", default=None,
+                     help="BucketClaim and consumer namespace for the COSI smoke tests")
 
 
-def pytest_collection_modifyitems(items):
+def _smoke_objectstore_configured(config):
+    if config.getoption("--objectstore-name") or os.environ.get("COSI_OBJECTSTORE_NAME"):
+        return True
+    try:
+        return bool(e2e_config.load(os.path.abspath(config.getoption("--config"))).smoke.objectstore_name)
+    except (OSError, ValueError):
+        return True
+
+
+def pytest_collection_modifyitems(config, items):
+    smoke_configured = _smoke_objectstore_configured(config)
     for item in items:
         if os.sep + "unit" + os.sep in str(item.path):
             item.add_marker(pytest.mark.unit)
+        if os.sep + "smoke" + os.sep in str(item.path):
+            item.add_marker(pytest.mark.smoke)
+            if not smoke_configured:
+                item.add_marker(pytest.mark.skip(
+                    reason="set smoke.objectstore_name or --objectstore-name to enable smoke tests"))
 
 
 @pytest.fixture(scope="session")
 def cfg(request):
     path = os.path.abspath(request.config.getoption("--config"))
     try:
-        return e2e_config.load(path)
+        loaded = e2e_config.load(path)
     except (OSError, ValueError) as e:
         pytest.fail(f"invalid e2e config {path}: {e}", pytrace=False)
+
+    cluster = loaded.cluster
+    kubeconfig = request.config.getoption("--kubeconfig")
+    context = request.config.getoption("--context")
+    if kubeconfig:
+        cluster = replace(cluster, kubeconfig=kubeconfig)
+    if context:
+        cluster = replace(cluster, context=context)
+    return replace(loaded, cluster=cluster)
 
 
 @pytest.fixture(scope="session")

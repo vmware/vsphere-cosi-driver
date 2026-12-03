@@ -10,3 +10,7 @@ driver:
 controller:
   namespace: kube-system
   deployment: cosi-controller
+smoke:
+  objectstore_name: CHANGE-ME
+  objectstore_namespace: CHANGE-ME
+  target_namespace: smoke-os-1-ns

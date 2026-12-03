@@ -45,7 +45,7 @@ func main() {
 
 	endpoint := os.Getenv(cositypes.EnvVarEndpoint)
 	if endpoint == "" {
-		log.Errorf("COSI endpoint cannot be empty. Please set the env variable %s.", cositypes.EnvVarEndpoint)
+		log.Errorw("COSI endpoint cannot be empty", "environment_variable", cositypes.EnvVarEndpoint)
 		os.Exit(1)
 	}
 
@@ -54,12 +54,12 @@ func main() {
 
 	provisioner, err := newProvisioner(ctx, log)
 	if err != nil {
-		log.Errorf("unable to create the provisioner: %v", err)
+		log.Errorw("unable to create the provisioner", "error", err)
 		os.Exit(1)
 	}
 
 	if err := service.NewDriver(log, provisioner).Run(ctx, endpoint); err != nil {
-		log.Errorf("exiting on error: %v", err)
+		log.Errorw("exiting on error", "error", err)
 		os.Exit(1)
 	}
 }
@@ -84,7 +84,8 @@ func newProvisioner(ctx context.Context, log *zap.SugaredLogger) (cosi.Provision
 	store.NewServiceSecretWatcher(client, namespace, log).Start(ctx)
 	resolver := store.NewServiceSecretResolver(secrets)
 
-	log.Infof("resolving svc-cosi-<objectstore-namespace>-<objectstore-name> Secrets in %s", namespace)
+	log.Infow("resolving service Secrets", "namespace", namespace,
+		"secret_name_pattern", "svc-cosi-<objectstore-namespace>-<objectstore-name>")
 	return service.NewProvisionerServer(
 		log,
 		backend.NewProvider(resolver),

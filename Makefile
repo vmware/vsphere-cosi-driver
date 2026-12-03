@@ -19,6 +19,10 @@ BIN_OUT ?= $(BUILD_OUT)/bin
 
 GOOS ?= linux
 GOARCH ?= amd64
+BASE_IMAGE ?= photon:5.0
+DEV_IMAGE ?= vsphere-cosi:dev
+DOCKER ?= docker
+BUILDX_PROGRESS ?= auto
 
 LDFLAGS := -extldflags "-static" -w -s
 
@@ -26,10 +30,16 @@ COSI_BIN_NAME := vsphere-cosi
 COSI_BIN := $(BIN_OUT)/$(COSI_BIN_NAME).$(GOOS)_$(GOARCH)
 CONTROLLER_GEN_VERSION ?= v0.19.0
 CONTROLLER_GEN := $(BIN_OUT)/controller-gen
+COSI_BIN_FILE := $(notdir $(COSI_BIN))
 
 .PHONY: build
 build:
-	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags '$(LDFLAGS)' -o $(COSI_BIN) ./cmd/$(COSI_BIN_NAME)
+	@printf '\n\033[1;36m▶ Host build\033[0m\n'
+	@printf '  platform: %s/%s\n' '$(GOOS)' '$(GOARCH)'
+	@printf '  output:   %s\n' '$(COSI_BIN)'
+	@mkdir -p '$(BIN_OUT)'
+	@CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags '$(LDFLAGS)' -o $(COSI_BIN) ./cmd/$(COSI_BIN_NAME)
+	@printf '\033[1;32m✔ Binary ready\033[0m  %s\n' '$(COSI_BIN)'
 
 .PHONY: generate generate-crd
 generate: generate-crd
@@ -42,6 +52,27 @@ generate-crd: $(CONTROLLER_GEN)
 $(CONTROLLER_GEN):
 	@mkdir -p '$(BIN_OUT)'
 	@GOBIN='$(abspath $(BIN_OUT))' go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
+
+# Build the binary on the host and only assemble the runtime image in Docker. This keeps Go's
+# module and compiler caches on the host instead of repopulating them in a container build.
+.PHONY: dev-image
+dev-image: build
+	@test "$(GOOS)" = linux || (echo "dev-image requires GOOS=linux" >&2; exit 1)
+	@printf '\n\033[1;36m▶ Docker assembly\033[0m\n'
+	@printf '  image:    %s\n' '$(DEV_IMAGE)'
+	@printf '  platform: linux/%s\n' '$(GOARCH)'
+	@printf '  base:     %s\n' '$(BASE_IMAGE)'
+	@printf '  mode:     host binary + cached runtime image (no Go module download)\n'
+	@$(DOCKER) buildx build --load --progress=$(BUILDX_PROGRESS) --platform linux/$(GOARCH) \
+		--file images/driver/Dockerfile.dev \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BINARY=$(COSI_BIN_FILE) \
+		--tag $(DEV_IMAGE) \
+		$(BIN_OUT)
+	@image_id=$$($(DOCKER) image inspect --format '{{.Id}}' '$(DEV_IMAGE)'); \
+		image_platform=$$($(DOCKER) image inspect --format '{{.Os}}/{{.Architecture}}' '$(DEV_IMAGE)'); \
+		printf '\n\033[1;32m✔ Dev image ready\033[0m\n  image:    %s\n  platform: %s\n  image ID: %s\n' \
+			'$(DEV_IMAGE)' "$$image_platform" "$$image_id"
 
 # Python e2e suite (pip install -r test/e2e/requirements.txt once). Pass pytest arguments
 # with ARGS, e.g. make test-e2e ARGS="-k name", and pick a config with CONFIG.
