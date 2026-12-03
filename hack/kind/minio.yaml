@@ -58,3 +58,52 @@ spec:
     - name: s3
       port: 9000
       targetPort: s3
+---
+# MinIO serves no IAM API. The shim answers the driver's IAM calls with MinIO users, policies
+# and service accounts; see test/minio-iam-shim. It runs apart from MinIO so that a new shim
+# image does not recreate MinIO and empty its emptyDir.
+kind: Deployment
+apiVersion: apps/v1
+metadata:
+  name: minio-iam-shim
+  namespace: minio
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: minio-iam-shim
+  template:
+    metadata:
+      labels:
+        app: minio-iam-shim
+    spec:
+      containers:
+        - name: iam-shim
+          image: minio-iam-shim
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: MINIO_ENDPOINT
+              value: http://minio.minio.svc.cluster.local:9000
+            - name: MINIO_ROOT_USER
+              value: minioadmin
+            - name: MINIO_ROOT_PASSWORD
+              value: minioadmin123
+          ports:
+            - name: iam
+              containerPort: 9100
+          readinessProbe:
+            tcpSocket:
+              port: iam
+---
+kind: Service
+apiVersion: v1
+metadata:
+  name: minio-iam-shim
+  namespace: minio
+spec:
+  selector:
+    app: minio-iam-shim
+  ports:
+    - name: iam
+      port: 9100
+      targetPort: iam

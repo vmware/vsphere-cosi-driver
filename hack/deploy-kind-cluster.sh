@@ -59,7 +59,22 @@ DRIVER_IMAGE="vsphere-cosi"
 DRIVER_PATHS=(Makefile cmd pkg go.mod go.sum images/driver/Dockerfile.dev)
 BACKEND_SECRET="vsphere-cosi-s3-backend"
 MINIO_NS="minio"
+MINIO_ROOT_USER="minioadmin"
+MINIO_ROOT_PASSWORD="minioadmin123"
+MINIO_S3_ENDPOINT="http://minio.${MINIO_NS}.svc.cluster.local:9000"
 WRAPPER_DIR="${ROOT}/.build/deploy-kind-cluster"
+
+SHIM_DEPLOY="minio-iam-shim"
+SHIM_IMAGE="minio-iam-shim"
+SHIM_PATHS=(Makefile test/minio-iam-shim images/minio-iam-shim/Dockerfile.dev)
+SHIM_ENDPOINT="http://${SHIM_DEPLOY}.${MINIO_NS}.svc.cluster.local:9100"
+SHIM_WANT=""
+
+# Kind has no ObjectStore object: a BucketClass names this reference only so the driver
+# finds the svc-cosi Secret below.
+OBJECTSTORE_NAMESPACE="${MINIO_NS}"
+OBJECTSTORE_NAME="minio"
+SERVICE_SECRET="svc-cosi-${OBJECTSTORE_NAMESPACE}-${OBJECTSTORE_NAME}"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 skip() { printf '\033[1;32m ok\033[0m %s\n' "$*"; }
@@ -259,6 +274,18 @@ deploy_sidecar() {
   load_image "${SIDECAR_WANT}"
 }
 
+# Builds and loads the MinIO IAM shim image if the node lacks it, and sets SHIM_WANT.
+deploy_shim() {
+  SHIM_WANT="${SHIM_IMAGE}:$(image_tag "${ROOT}" "${SHIM_PATHS[@]}")"
+  if image_in_cluster "${SHIM_WANT}"; then
+    skip "IAM shim image in cluster (${SHIM_WANT})"
+    return
+  fi
+  log "IAM shim: building ${SHIM_WANT}"
+  run_quiet make -C "${ROOT}" minio-iam-shim-image GOOS=linux GOARCH="$(node_arch)" SHIM_IMAGE="${SHIM_WANT}"
+  load_image "${SHIM_WANT}"
+}
+
 # Writes a kustomization that places the upstream controller in kube-system as
 # cosi-controller, with the per-build image. The upstream manifests are reached through a
 # symlink because kustomize does not accept absolute resource paths.
@@ -314,6 +341,9 @@ images:
   - name: minio
     newName: ${minio_name}
     newTag: ${minio_tag}
+  - name: ${SHIM_IMAGE}
+    newName: ${SHIM_WANT%:*}
+    newTag: ${SHIM_WANT##*:}
 patches:
   - target:
       kind: Deployment
@@ -356,22 +386,31 @@ deploy_driver() {
   render_wrapper "${want}"
   kc apply -k "${WRAPPER_DIR}"
   kc -n "${MINIO_NS}" rollout status deploy/minio --timeout=180s
+  kc -n "${MINIO_NS}" rollout status "deploy/${SHIM_DEPLOY}" --timeout=180s
   kc -n "${DRIVER_NS}" rollout status "deploy/${DRIVER_DEPLOY}" --timeout=180s
 }
 
-# Applies the Secret holding the S3 backend credentials. It runs before the driver rolls
-# out, so a driver that consumes the Secret finds it, and it is re-applied every run so
-# changed values take effect. The AWS_* keys mirror the design's admin ConfigSecret; nothing
-# in pkg/cosi reads them yet, so treat them as scaffolding, not a contract. The credentials
-# must match MINIO_ROOT_USER/MINIO_ROOT_PASSWORD in hack/kind/minio.yaml.
+# Applies the Secrets holding the backend credentials. It runs before the driver rolls
+# out, so the driver finds them, and it is re-applied every run so changed values take
+# effect. The AWS_* keys mirror the design's admin ConfigSecret; nothing in pkg/cosi reads
+# them yet, so treat them as scaffolding, not a contract. The svc-cosi Secret is the one the
+# driver resolves: S3 calls go to MinIO and IAM calls to the shim, both as the MinIO root
+# user. The credentials must match MINIO_ROOT_USER/MINIO_ROOT_PASSWORD in hack/kind/minio.yaml.
 configure_backend() {
-  log "applying Secret ${BACKEND_SECRET} (MinIO endpoint, in-cluster)"
+  log "applying Secrets ${BACKEND_SECRET} and ${SERVICE_SECRET} (MinIO endpoint, in-cluster)"
   kc create namespace "${DRIVER_NS}" --dry-run=client -o yaml | kc apply -f - >/dev/null
   kc -n "${DRIVER_NS}" create secret generic "${BACKEND_SECRET}" \
-    --from-literal=AWS_ENDPOINT_URL="http://minio.${MINIO_NS}.svc.cluster.local:9000" \
+    --from-literal=AWS_ENDPOINT_URL="${MINIO_S3_ENDPOINT}" \
     --from-literal=AWS_REGION="us-east-1" \
-    --from-literal=AWS_ACCESS_KEY_ID="minioadmin" \
-    --from-literal=AWS_SECRET_ACCESS_KEY="minioadmin123" \
+    --from-literal=AWS_ACCESS_KEY_ID="${MINIO_ROOT_USER}" \
+    --from-literal=AWS_SECRET_ACCESS_KEY="${MINIO_ROOT_PASSWORD}" \
+    --dry-run=client -o yaml | kc apply -f - >/dev/null
+  kc -n "${DRIVER_NS}" create secret generic "${SERVICE_SECRET}" \
+    --from-literal=akey="${MINIO_ROOT_USER}" \
+    --from-literal=secret="${MINIO_ROOT_PASSWORD}" \
+    --from-literal=s3Endpoint="${MINIO_S3_ENDPOINT}" \
+    --from-literal=iamEndpoint="${SHIM_ENDPOINT}" \
+    --from-literal=region="us-east-1" \
     --dry-run=client -o yaml | kc apply -f - >/dev/null
 }
 
@@ -410,6 +449,7 @@ main() {
   prepare_minio_image
   deploy_controller
   deploy_sidecar
+  deploy_shim
   configure_backend
   deploy_driver
   log "done. kubectl context: kind-${CLUSTER_NAME}"

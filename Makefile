@@ -74,6 +74,30 @@ dev-image: build
 		printf '\n\033[1;32m✔ Dev image ready\033[0m\n  image:    %s\n  platform: %s\n  image ID: %s\n' \
 			'$(DEV_IMAGE)' "$$image_platform" "$$image_id"
 
+# The kind testbed's IAM endpoint (test/minio-iam-shim), built the same way as dev-image.
+SHIM_IMAGE ?= minio-iam-shim:dev
+SHIM_BIN := $(BIN_OUT)/minio-iam-shim.$(GOOS)_$(GOARCH)
+
+.PHONY: minio-iam-shim-image test-minio-iam-shim test-minio-iam-shim-integration
+minio-iam-shim-image:
+	@test "$(GOOS)" = linux || (echo "minio-iam-shim-image requires GOOS=linux" >&2; exit 1)
+	@mkdir -p '$(BIN_OUT)'
+	@cd test/minio-iam-shim && CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) \
+		go build -ldflags '$(LDFLAGS)' -o '$(abspath $(SHIM_BIN))' .
+	@$(DOCKER) buildx build --load --progress=$(BUILDX_PROGRESS) --platform linux/$(GOARCH) \
+		--file images/minio-iam-shim/Dockerfile.dev \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BINARY=$(notdir $(SHIM_BIN)) \
+		--tag $(SHIM_IMAGE) \
+		$(BIN_OUT)
+
+test-minio-iam-shim:
+	hack/test-minio-iam-shim.sh
+
+# Also runs the shim against a throwaway MinIO container; needs docker.
+test-minio-iam-shim-integration:
+	hack/test-minio-iam-shim.sh --integration
+
 # Python e2e suite (pip install -r test/e2e/requirements.txt once). Pass pytest arguments
 # with ARGS, e.g. make test-e2e ARGS="-k name", and pick a config with CONFIG.
 CONFIG ?= test/e2e/config/config.yaml
