@@ -33,8 +33,8 @@ fixtures and assertions live with the provisioning and BucketAccess implementati
 feature PR carries only its own end-to-end coverage.
 
 The admin bootstrap module has no Kubernetes or third-party dependencies because it is copied
-into the short-lived Python bootstrap pod. Its request signing, account selection, credential
-persistence, error handling, and cleanup behavior are covered by:
+into the short-lived Python bootstrap pod. Its request signing, account selection, in-memory
+credential handoff, error handling, and cleanup behavior are covered by:
 
 ```bash
 pytest test/e2e/unit -m unit

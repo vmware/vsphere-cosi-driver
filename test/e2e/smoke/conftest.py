@@ -1,6 +1,5 @@
 """Reusable Supervisor fixtures for the COSI smoke scenarios."""
 
-import base64
 import json
 import os
 import shlex
@@ -162,17 +161,19 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
     service_user = f"{SERVICE_SECRET_PREFIX}{smoke.objectstore_name}"
     pod_name = f"pytest-cosi-bootstrap-{uuid.uuid4().hex[:10]}"
     admin_script = ADMIN_MODULE_PATH.read_text(encoding="utf-8")
-    script = (
-        "set -eu\n"
-        "cat >/tmp/cosi_admin.py <<'PYTHON'\n"
-        f"{admin_script}\n"
-        "PYTHON\n"
+    create_command = (
         "python3 /tmp/cosi_admin.py create "
         f"--endpoint {shlex.quote(admin_endpoint)} "
         f"--user {shlex.quote(service_user)} "
         f"--preferred-account {shlex.quote(org_id)} "
         f"--preferred-account {shlex.quote('svc-cosi')} "
-        f"--preferred-account {shlex.quote(smoke.objectstore_name)}\n"
+        f"--preferred-account {shlex.quote(smoke.objectstore_name)}"
+    )
+    script = (
+        "set -eu\n"
+        "cat >/tmp/cosi_admin.py <<'PYTHON'\n"
+        f"{admin_script}\n"
+        "PYTHON\n"
         "sleep 3600"
     )
     pod = client.V1Pod(
@@ -202,26 +203,13 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
             return current.status.phase == "Running", f"bootstrap pod phase is {current.status.phase}"
 
         e2e_wait.until(running, f"bootstrap pod {pod_name}", timeout=smoke.timeout)
-        e2e_wait.until(
-            lambda: (
-                _exec_pod(
-                    core_v1,
-                    smoke.objectstore_namespace,
-                    pod_name,
-                    "if [ -f /tmp/cosi-bootstrap.json ]; then echo ready; else echo waiting; fi",
-                ).strip()
-                == "ready",
-                "bootstrap result is not ready",
-            ),
-            f"bootstrap pod {pod_name} to create the service key",
-            timeout=smoke.timeout,
-        )
-        user_id = _exec_pod(
+        result = json.loads(_exec_pod(
             core_v1,
             smoke.objectstore_namespace,
             pod_name,
-            "cat /tmp/cosi-user-id",
-        ).strip()
+            create_command,
+        ).strip())
+        user_id = result["user_id"]
         state = BootstrapState(
             core_v1,
             smoke.objectstore_namespace,
@@ -230,13 +218,6 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
             user_id,
             True,
         )
-        encoded = _exec_pod(
-            core_v1,
-            smoke.objectstore_namespace,
-            pod_name,
-            "base64 /tmp/cosi-bootstrap.json | tr -d '\\n'",
-        ).strip()
-        result = json.loads(base64.b64decode(encoded).decode("utf-8"))
         secret = client.V1Secret(
             metadata=client.V1ObjectMeta(name=smoke.service_secret),
             type="Opaque",

@@ -118,7 +118,7 @@ def test_choose_account_reports_available_accounts():
         cosi_admin.choose_account("http://metadata.example", ["preferred"], request)
 
 
-def test_create_writes_credentials_and_uses_put_response(tmp_path):
+def test_create_returns_credentials_and_uses_put_response():
     calls = []
 
     def request(method, endpoint, path, params):
@@ -131,19 +131,15 @@ def test_create_writes_credentials_and_uses_put_response(tmp_path):
             raise cosi_admin.AdminApiError(method, path, 404, "missing")
         return 200, json.dumps({"keys": [{"access_key": "AKIA1", "secret_key": "secret1"}]})
 
-    cosi_admin.create(args_for_create(), output_dir=tmp_path, request_fn=request)
-
-    assert (tmp_path / "cosi-user-id").read_text() == "account-asvc-cosi-smoke-os-1"
-    assert json.loads((tmp_path / "cosi-bootstrap.json").read_text()) == {
+    assert cosi_admin.create(args_for_create(), request_fn=request) == {
         "user_id": "account-asvc-cosi-smoke-os-1",
         "access_key": "AKIA1",
         "secret_key": "secret1",
     }
-    assert (tmp_path / "cosi-bootstrap.json").stat().st_mode & 0o777 == 0o600
     assert calls[-1][0:2] == ("PUT", "/admin/user")
 
 
-def test_create_removes_user_when_key_response_is_invalid(tmp_path):
+def test_create_removes_user_when_key_response_is_invalid():
     calls = []
 
     def request(method, endpoint, path, params):
@@ -159,7 +155,7 @@ def test_create_removes_user_when_key_response_is_invalid(tmp_path):
         return 204, ""
 
     with pytest.raises(RuntimeError, match="exactly one access key"):
-        cosi_admin.create(args_for_create(), output_dir=tmp_path, request_fn=request)
+        cosi_admin.create(args_for_create(), request_fn=request)
     assert calls[-1][0:2] == ("DELETE", "/admin/user")
 
 

@@ -11,7 +11,6 @@ import hashlib
 import hmac
 import json
 import os
-from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,7 +19,6 @@ import urllib.request
 REGION = "us-east-1"
 SERVICE = "s3"
 REQUEST_TIMEOUT = 20
-DEFAULT_OUTPUT_DIR = "/tmp"
 
 
 class AdminApiError(RuntimeError):
@@ -134,23 +132,8 @@ def choose_account(endpoint, preferred_names, request_fn=None):
     )
 
 
-def _write_credentials(output_dir, user_id, access_key, secret_key):
-    output_dir = Path(output_dir)
-    user_id_path = output_dir / "cosi-user-id"
-    result_path = output_dir / "cosi-bootstrap.json"
-    user_id_path.write_text(user_id, encoding="utf-8")
-    result_path.write_text(
-        json.dumps(
-            {"user_id": user_id, "access_key": access_key, "secret_key": secret_key},
-            sort_keys=True,
-        ),
-        encoding="utf-8",
-    )
-    result_path.chmod(0o600)
-
-
-def create(args, *, output_dir=DEFAULT_OUTPUT_DIR, request_fn=None):
-    """Create a service user and persist its credentials for the fixture."""
+def create(args, *, request_fn=None):
+    """Create a service user and return its credentials without persisting them."""
     request_fn = request_fn or signed_request
     details = choose_account(args.endpoint, args.preferred_account, request_fn)
     user_id = f"{details['id']}{args.user}"
@@ -181,12 +164,11 @@ def create(args, *, output_dir=DEFAULT_OUTPUT_DIR, request_fn=None):
         keys = response.get("keys", [])
         if len(keys) != 1 or not keys[0].get("access_key") or not keys[0].get("secret_key"):
             raise RuntimeError("admin API did not return exactly one access key")
-        _write_credentials(
-            output_dir,
-            user_id,
-            keys[0]["access_key"],
-            keys[0]["secret_key"],
-        )
+        return {
+            "user_id": user_id,
+            "access_key": keys[0]["access_key"],
+            "secret_key": keys[0]["secret_key"],
+        }
     except Exception:
         if created_user:
             try:
@@ -224,7 +206,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.action == "create":
-        create(args)
+        print(json.dumps(create(args), sort_keys=True))
     else:
         delete(args)
     return 0
