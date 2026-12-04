@@ -7,6 +7,7 @@ import shlex
 import textwrap
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ POLICY_NAME = "default"
 ADMIN_SECRET_NAME = "vboss-admin-secret"
 SERVICE_SECRET_PREFIX = "svc-cosi-"
 DEFAULT_REGION = "us-east-1"
+ADMIN_MODULE_PATH = Path(__file__).with_name("cosi_admin.py")
 
 @dataclass(frozen=True)
 class SmokeConfig:
@@ -159,151 +161,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
     admin_endpoint = _metadata_endpoint(core_v1, smoke)
     service_user = f"{SERVICE_SECRET_PREFIX}{smoke.objectstore_name}"
     pod_name = f"pytest-cosi-bootstrap-{uuid.uuid4().hex[:10]}"
-    admin_script = r'''import argparse
-import datetime
-import hashlib
-import hmac
-import json
-import os
-import urllib.error
-import urllib.parse
-import urllib.request
-
-
-def signed_request(method, endpoint, path, params):
-    parsed = urllib.parse.urlsplit(endpoint)
-    query = urllib.parse.urlencode(sorted(params.items()), quote_via=urllib.parse.quote)
-    now = datetime.datetime.now(datetime.timezone.utc)
-    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
-    date = now.strftime("%Y%m%d")
-    region = "us-east-1"
-    service = "s3"
-    payload_hash = hashlib.sha256(b"").hexdigest()
-    headers = {
-        "host": parsed.netloc,
-        "x-amz-content-sha256": payload_hash,
-        "x-amz-date": amz_date,
-    }
-    signed_headers = ";".join(sorted(headers))
-    canonical_headers = "".join(f"{key}:{headers[key]}\n" for key in sorted(headers))
-    canonical_request = "\n".join([
-        method,
-        path,
-        query,
-        canonical_headers,
-        signed_headers,
-        payload_hash,
-    ])
-    scope = f"{date}/{region}/{service}/aws4_request"
-    string_to_sign = "\n".join([
-        "AWS4-HMAC-SHA256",
-        amz_date,
-        scope,
-        hashlib.sha256(canonical_request.encode()).hexdigest(),
-    ])
-
-    def derive(key, value):
-        return hmac.new(key, value.encode(), hashlib.sha256).digest()
-
-    signing_key = derive(
-        derive(derive(("AWS4" + os.environ["AWS_SECRET_ACCESS_KEY"]).encode(), date), region),
-        service,
-    )
-    signing_key = derive(signing_key, "aws4_request")
-    signature = hmac.new(signing_key, string_to_sign.encode(), hashlib.sha256).hexdigest()
-    headers["authorization"] = (
-        f"AWS4-HMAC-SHA256 Credential={os.environ['AWS_ACCESS_KEY_ID']}/{scope}, "
-        f"SignedHeaders={signed_headers}, Signature={signature}"
-    )
-    request = urllib.request.Request(
-        urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, query, "")),
-        method=method,
-        headers=headers,
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return response.status, response.read().decode("utf-8")
-    except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace")
-        try:
-            message = json.loads(body).get("Message", body)
-        except json.JSONDecodeError:
-            message = body
-        raise RuntimeError(
-            f"admin API {method} {path} returned {error.code}: {message}"
-        ) from error
-
-
-def choose_account(endpoint, preferred_names):
-    _, body = signed_request("GET", endpoint, "/admin/metadata/account", {})
-    account_ids = json.loads(body)
-    accounts = []
-    for account_id in account_ids:
-        _, body = signed_request("GET", endpoint, "/admin/account", {"id": account_id})
-        details = json.loads(body)
-        accounts.append(details)
-        if details.get("name") in preferred_names:
-            return details
-    names = ", ".join(name for name in preferred_names if name)
-    available = ", ".join(details.get("name", "<unnamed>") for details in accounts)
-    raise RuntimeError(
-        f"no ObjectStore account matched [{names}]; available accounts: [{available}]"
-    )
-
-
-def create(args):
-    details = choose_account(args.endpoint, args.preferred_account)
-    user_id = f"{details['id']}{args.user}"
-    try:
-        signed_request("GET", args.endpoint, "/admin/user", {"uid": user_id})
-    except RuntimeError as error:
-        if "returned 404" not in str(error):
-            raise
-    else:
-        raise RuntimeError(f"IAM user {args.user!r} already exists without its COSI Secret")
-    with open("/tmp/cosi-user-id", "w", encoding="utf-8") as output:
-        output.write(user_id)
-    _, body = signed_request("PUT", args.endpoint, "/admin/user", {
-        "uid": user_id,
-        "display-name": args.user,
-        "account-id": details["id"],
-        "account-root": "true",
-        "generate-key": "true",
-        "user-caps": "buckets=*;users=*;usage=read;metadata=read;zone=read",
-    })
-    response = json.loads(body)
-    keys = response.get("keys", [])
-    if len(keys) != 1 or not keys[0].get("access_key") or not keys[0].get("secret_key"):
-        raise RuntimeError("admin API did not return exactly one access key")
-    with open("/tmp/cosi-bootstrap.json", "w", encoding="utf-8") as output:
-        json.dump({
-            "user_id": user_id,
-            "access_key": keys[0]["access_key"],
-            "secret_key": keys[0]["secret_key"],
-        }, output)
-    os.chmod("/tmp/cosi-bootstrap.json", 0o600)
-
-
-def delete(args):
-    try:
-        signed_request("DELETE", args.endpoint, "/admin/user", {"uid": args.user_id})
-    except RuntimeError as error:
-        if "returned 404" not in str(error):
-            raise
-
-
-parser = argparse.ArgumentParser()
-parser.add_argument("action", choices=["create", "delete"])
-parser.add_argument("--endpoint", required=True)
-parser.add_argument("--user")
-parser.add_argument("--user-id")
-parser.add_argument("--preferred-account", action="append", default=[])
-args = parser.parse_args()
-if args.action == "create":
-    create(args)
-else:
-    delete(args)
-'''
+    admin_script = ADMIN_MODULE_PATH.read_text(encoding="utf-8")
     script = (
         "set -eu\n"
         "cat >/tmp/cosi_admin.py <<'PYTHON'\n"
@@ -403,10 +261,10 @@ else:
         raise
 
 
-def _get_custom(api, plural, name, namespace=None):
+def _get_custom(api, plural, name, namespace=None, *, group=GROUP, version=VERSION):
     if namespace is None:
-        return api.get_cluster_custom_object(GROUP, VERSION, plural, name)
-    return api.get_namespaced_custom_object(GROUP, VERSION, namespace, plural, name)
+        return api.get_cluster_custom_object(group, version, plural, name)
+    return api.get_namespaced_custom_object(group, version, namespace, plural, name)
 
 
 def _delete_custom(api, plural, name, namespace=None):
@@ -606,7 +464,14 @@ def objectstore_access_policy(custom_objects, smoke, target_namespace):
         POLICY_GROUP, POLICY_VERSION, target_namespace, POLICY_PLURAL, body
     )
     try:
-        yield body
+        yield _get_custom(
+            custom_objects,
+            POLICY_PLURAL,
+            name,
+            target_namespace,
+            group=POLICY_GROUP,
+            version=POLICY_VERSION,
+        )
     finally:
         try:
             custom_objects.delete_namespaced_custom_object(
@@ -672,7 +537,15 @@ def bucket_claim(custom_objects, smoke, target_namespace, bucket_class):
         yield _get_custom(custom_objects, "bucketclaims", name, target_namespace)
     finally:
         _delete_custom(custom_objects, "bucketclaims", name, target_namespace)
-        _wait_custom_deleted(custom_objects, "bucketclaims", name, target_namespace, f"BucketClaim {name}", smoke.timeout)
+        _wait_custom_deleted(
+            custom_objects,
+            "bucketclaims",
+            name,
+            target_namespace,
+            f"BucketClaim {name}",
+            smoke.timeout,
+        )
+
 
 def _wait_secret_deleted(core_v1, name, namespace, what, timeout):
     def check():
@@ -685,6 +558,7 @@ def _wait_secret_deleted(core_v1, name, namespace, what, timeout):
         return False, f"{what} still exists"
 
     e2e_wait.until(check, f"{what} deletion", timeout=timeout)
+
 
 @pytest.fixture(scope="session")
 def bucket_access_class(custom_objects, smoke, service_secret):
@@ -704,7 +578,14 @@ def bucket_access_class(custom_objects, smoke, service_secret):
         yield _get_custom(custom_objects, "bucketaccessclasses", name)
     finally:
         _delete_custom(custom_objects, "bucketaccessclasses", name)
-        _wait_custom_deleted(custom_objects, "bucketaccessclasses", name, None, f"BucketAccessClass {name}", smoke.timeout)
+        _wait_custom_deleted(
+            custom_objects,
+            "bucketaccessclasses",
+            name,
+            None,
+            f"BucketAccessClass {name}",
+            smoke.timeout,
+        )
 
 
 @pytest.fixture(scope="session")
@@ -744,8 +625,21 @@ def bucket_access(custom_objects, core_v1, smoke, target_namespace, bucket_claim
         yield result
     finally:
         _delete_custom(custom_objects, "bucketaccesses", name, target_namespace)
-        _wait_custom_deleted(custom_objects, "bucketaccesses", name, target_namespace, f"BucketAccess {name}", smoke.timeout)
-        _wait_secret_deleted(core_v1, secret_name, target_namespace, f"BucketAccess Secret {secret_name}", smoke.timeout)
+        _wait_custom_deleted(
+            custom_objects,
+            "bucketaccesses",
+            name,
+            target_namespace,
+            f"BucketAccess {name}",
+            smoke.timeout,
+        )
+        _wait_secret_deleted(
+            core_v1,
+            secret_name,
+            target_namespace,
+            f"BucketAccess Secret {secret_name}",
+            smoke.timeout,
+        )
 
 
 @pytest.fixture(scope="session")
