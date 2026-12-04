@@ -139,6 +139,42 @@ def test_create_returns_credentials_and_uses_put_response():
     assert calls[-1][0:2] == ("PUT", "/admin/user")
 
 
+def test_publish_handoff_secret_uses_kubernetes_secret(monkeypatch, tmp_path):
+    token_path = tmp_path / "token"
+    token_path.write_text("service-account-token", encoding="utf-8")
+    captured = {}
+
+    def open_request(request, timeout, context):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        captured["context"] = context
+        return FakeResponse(201, "")
+
+    monkeypatch.setattr(cosi_admin, "SERVICE_ACCOUNT_TOKEN", str(token_path))
+    monkeypatch.setattr(cosi_admin, "SERVICE_ACCOUNT_CA", str(token_path))
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT_HTTPS", "443")
+    monkeypatch.setattr(cosi_admin.ssl, "create_default_context", lambda cafile: cafile)
+    monkeypatch.setattr(cosi_admin.urllib.request, "urlopen", open_request)
+
+    cosi_admin.publish_handoff_secret(
+        "handoff",
+        "smoke-ns",
+        {"user_id": "user-1", "access_key": "AKIA1", "secret_key": "secret1"},
+    )
+
+    request = captured["request"]
+    payload = json.loads(request.data)
+    assert request.full_url == "https://10.0.0.1:443/api/v1/namespaces/smoke-ns/secrets"
+    assert request.get_header("Authorization") == "Bearer service-account-token"
+    assert payload["metadata"] == {"name": "handoff"}
+    assert payload["data"] == {
+        "user_id": "dXNlci0x",
+        "access_key": "QUtJQTE=",
+        "secret_key": "c2VjcmV0MQ==",
+    }
+
+
 def test_create_removes_user_when_key_response_is_invalid():
     calls = []
 
@@ -157,6 +193,30 @@ def test_create_removes_user_when_key_response_is_invalid():
     with pytest.raises(RuntimeError, match="exactly one access key"):
         cosi_admin.create(args_for_create(), request_fn=request)
     assert calls[-1][0:2] == ("DELETE", "/admin/user")
+
+
+def test_main_does_not_print_credentials(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cosi_admin,
+        "create",
+        lambda args: {
+            "user_id": "account-aservice-user",
+            "access_key": "AKIA1",
+            "secret_key": "secret1",
+        },
+    )
+
+    assert cosi_admin.main([
+        "create",
+        "--endpoint",
+        "http://metadata.example",
+        "--user",
+        "service-user",
+    ]) == 0
+    output = capsys.readouterr().out
+    assert json.loads(output) == {"user_id": "account-aservice-user"}
+    assert "AKIA1" not in output
+    assert "secret1" not in output
 
 
 def test_create_rejects_existing_user_without_deleting_it():

@@ -39,3 +39,7 @@ credential handoff, error handling, and cleanup behavior are covered by:
 ```bash
 pytest test/e2e/unit -m unit
 ```
+
+The bootstrap CLI never prints access or secret keys. It publishes them to a short-lived Secret
+through the pod ServiceAccount; the fixture reads and deletes that handoff before creating the
+driver Secret.

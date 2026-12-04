@@ -6,11 +6,13 @@ credentials are supplied through environment variables.
 """
 
 import argparse
+import base64
 import datetime
 import hashlib
 import hmac
 import json
 import os
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,6 +21,8 @@ import urllib.request
 REGION = "us-east-1"
 SERVICE = "s3"
 REQUEST_TIMEOUT = 20
+SERVICE_ACCOUNT_TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+SERVICE_ACCOUNT_CA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
 
 class AdminApiError(RuntimeError):
@@ -132,6 +136,48 @@ def choose_account(endpoint, preferred_names, request_fn=None):
     )
 
 
+def publish_handoff_secret(name, namespace, credentials):
+    """Publish credentials to a short-lived Kubernetes Secret without logging them."""
+    with open(SERVICE_ACCOUNT_TOKEN, encoding="utf-8") as token_file:
+        token = token_file.read().strip()
+    host = _required_env("KUBERNETES_SERVICE_HOST")
+    port = os.environ.get("KUBERNETES_SERVICE_PORT_HTTPS", "443")
+    path = f"/api/v1/namespaces/{urllib.parse.quote(namespace, safe='')}/secrets"
+    data = {
+        key: base64.b64encode(value.encode("utf-8")).decode("ascii")
+        for key, value in credentials.items()
+    }
+    body = json.dumps({
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": name},
+        "type": "Opaque",
+        "data": data,
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"https://{host}:{port}{path}",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(
+            request,
+            timeout=REQUEST_TIMEOUT,
+            context=ssl.create_default_context(cafile=SERVICE_ACCOUNT_CA),
+        ) as response:
+            if response.status not in (200, 201):
+                raise RuntimeError(f"Kubernetes API returned unexpected status {response.status}")
+    except urllib.error.HTTPError as error:
+        message = _error_message(error.read().decode("utf-8", errors="replace"))
+        raise RuntimeError(f"Kubernetes Secret handoff returned {error.code}: {message}") from error
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"Kubernetes Secret handoff failed: {error.reason}") from error
+
+
 def create(args, *, request_fn=None):
     """Create a service user and return its credentials without persisting them."""
     request_fn = request_fn or signed_request
@@ -164,11 +210,22 @@ def create(args, *, request_fn=None):
         keys = response.get("keys", [])
         if len(keys) != 1 or not keys[0].get("access_key") or not keys[0].get("secret_key"):
             raise RuntimeError("admin API did not return exactly one access key")
-        return {
+        credentials = {
             "user_id": user_id,
             "access_key": keys[0]["access_key"],
             "secret_key": keys[0]["secret_key"],
         }
+        handoff_name = getattr(args, "handoff_secret_name", None)
+        if handoff_name:
+            handoff_namespace = getattr(args, "handoff_secret_namespace", None)
+            if not handoff_namespace:
+                raise ValueError("handoff secret namespace is required with its name")
+            publish_handoff_secret(
+                handoff_name,
+                handoff_namespace,
+                credentials,
+            )
+        return credentials
     except Exception:
         if created_user:
             try:
@@ -196,6 +253,8 @@ def build_parser():
     create_parser.add_argument("--endpoint", required=True)
     create_parser.add_argument("--user", required=True)
     create_parser.add_argument("--preferred-account", action="append", default=[])
+    create_parser.add_argument("--handoff-secret-name")
+    create_parser.add_argument("--handoff-secret-namespace")
 
     delete_parser = subparsers.add_parser("delete")
     delete_parser.add_argument("--endpoint", required=True)
@@ -206,7 +265,9 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.action == "create":
-        print(json.dumps(create(args), sort_keys=True))
+        created = create(args)
+        safe_output = {"user_id": created["user_id"]}
+        print(json.dumps(safe_output, sort_keys=True))
     else:
         delete(args)
     return 0

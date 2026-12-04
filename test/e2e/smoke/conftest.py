@@ -1,5 +1,6 @@
 """Reusable Supervisor fixtures for the COSI smoke scenarios."""
 
+import base64
 import json
 import os
 import shlex
@@ -48,8 +49,13 @@ class SmokeConfig:
 @dataclass(frozen=True)
 class BootstrapState:
     core_v1: Any
+    rbac: Any
     namespace: str
     pod_name: str
+    service_account: str
+    role: str
+    role_binding: str
+    handoff_secret: str
     admin_endpoint: str
     user_id: str
     user_created: bool
@@ -138,13 +144,33 @@ def _cleanup_bootstrap(state):
     ]
     error = None
     try:
-        if state.user_created:
+        if state.user_created and state.user_id:
             _exec_pod(state.core_v1, state.namespace, state.pod_name, "\n".join(cleanup))
     except Exception as exc:
         error = exc
     try:
         state.core_v1.delete_namespaced_pod(state.pod_name, state.namespace, grace_period_seconds=0)
         _wait_pod_deleted(state.core_v1, state.pod_name, state.namespace, 120)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+    try:
+        state.core_v1.delete_namespaced_secret(state.handoff_secret, state.namespace)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+    try:
+        state.rbac.delete_namespaced_role_binding(state.role_binding, state.namespace)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+    try:
+        state.rbac.delete_namespaced_role(state.role, state.namespace)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+    try:
+        state.core_v1.delete_namespaced_service_account(state.service_account, state.namespace)
     except ApiException as exc:
         if exc.status != 404:
             raise
@@ -160,6 +186,11 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
     admin_endpoint = _metadata_endpoint(core_v1, smoke)
     service_user = f"{SERVICE_SECRET_PREFIX}{smoke.objectstore_name}"
     pod_name = f"pytest-cosi-bootstrap-{uuid.uuid4().hex[:10]}"
+    service_account = pod_name
+    role = pod_name
+    role_binding = pod_name
+    handoff_secret = f"{pod_name}-credentials"
+    rbac = client.RbacAuthorizationV1Api(core_v1.api_client)
     admin_script = ADMIN_MODULE_PATH.read_text(encoding="utf-8")
     create_command = (
         "python3 /tmp/cosi_admin.py create "
@@ -167,7 +198,9 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         f"--user {shlex.quote(service_user)} "
         f"--preferred-account {shlex.quote(org_id)} "
         f"--preferred-account {shlex.quote('svc-cosi')} "
-        f"--preferred-account {shlex.quote(smoke.objectstore_name)}"
+        f"--preferred-account {shlex.quote(smoke.objectstore_name)} "
+        f"--handoff-secret-name {shlex.quote(handoff_secret)} "
+        f"--handoff-secret-namespace {shlex.quote(smoke.objectstore_namespace)}"
     )
     script = (
         "set -eu\n"
@@ -176,25 +209,71 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         "PYTHON\n"
         "sleep 3600"
     )
-    pod = client.V1Pod(
-        metadata=client.V1ObjectMeta(name=pod_name, namespace=smoke.objectstore_namespace),
-        spec=client.V1PodSpec(
-            restart_policy="Never",
-            containers=[client.V1Container(
-                name="bootstrap",
-                image=smoke.bootstrap_image,
-                command=["/bin/sh", "-ec", script],
-                env=[
-                    client.V1EnvVar(name="AWS_ACCESS_KEY_ID", value_from=client.V1EnvVarSource(
-                        secret_key_ref=client.V1SecretKeySelector(name=ADMIN_SECRET_NAME, key="akey"))),
-                    client.V1EnvVar(name="AWS_SECRET_ACCESS_KEY", value_from=client.V1EnvVarSource(
-                        secret_key_ref=client.V1SecretKeySelector(name=ADMIN_SECRET_NAME, key="secret"))),
-                ],
-            )],
-        ),
+    state = BootstrapState(
+        core_v1,
+        rbac,
+        smoke.objectstore_namespace,
+        pod_name,
+        service_account,
+        role,
+        role_binding,
+        handoff_secret,
+        admin_endpoint,
+        "",
+        False,
     )
-    core_v1.create_namespaced_pod(smoke.objectstore_namespace, pod)
-    state = None
+    try:
+        core_v1.create_namespaced_service_account(
+            smoke.objectstore_namespace,
+            client.V1ServiceAccount(metadata=client.V1ObjectMeta(name=service_account)),
+        )
+        rbac.create_namespaced_role(
+            smoke.objectstore_namespace,
+            client.V1Role(
+                metadata=client.V1ObjectMeta(name=role),
+                rules=[client.V1PolicyRule(
+                    api_groups=[""], resources=["secrets"], verbs=["create"]
+                )],
+            ),
+        )
+        rbac.create_namespaced_role_binding(
+            smoke.objectstore_namespace,
+            client.V1RoleBinding(
+                metadata=client.V1ObjectMeta(name=role_binding),
+                role_ref=client.V1RoleRef(
+                    api_group="rbac.authorization.k8s.io",
+                    kind="Role",
+                    name=role,
+                ),
+                subjects=[client.V1Subject(
+                    kind="ServiceAccount",
+                    name=service_account,
+                    namespace=smoke.objectstore_namespace,
+                )],
+            ),
+        )
+        pod = client.V1Pod(
+            metadata=client.V1ObjectMeta(name=pod_name, namespace=smoke.objectstore_namespace),
+            spec=client.V1PodSpec(
+                restart_policy="Never",
+                service_account_name=service_account,
+                containers=[client.V1Container(
+                    name="bootstrap",
+                    image=smoke.bootstrap_image,
+                    command=["/bin/sh", "-ec", script],
+                    env=[
+                        client.V1EnvVar(name="AWS_ACCESS_KEY_ID", value_from=client.V1EnvVarSource(
+                            secret_key_ref=client.V1SecretKeySelector(name=ADMIN_SECRET_NAME, key="akey"))),
+                        client.V1EnvVar(name="AWS_SECRET_ACCESS_KEY", value_from=client.V1EnvVarSource(
+                            secret_key_ref=client.V1SecretKeySelector(name=ADMIN_SECRET_NAME, key="secret"))),
+                    ],
+                )],
+            ),
+        )
+        core_v1.create_namespaced_pod(smoke.objectstore_namespace, pod)
+    except Exception:
+        _cleanup_bootstrap(state)
+        raise
     try:
         def running():
             current = core_v1.read_namespaced_pod(pod_name, smoke.objectstore_namespace)
@@ -212,11 +291,49 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         user_id = result["user_id"]
         state = BootstrapState(
             core_v1,
+            rbac,
             smoke.objectstore_namespace,
             pod_name,
+            service_account,
+            role,
+            role_binding,
+            handoff_secret,
             admin_endpoint,
             user_id,
             True,
+        )
+        def handoff_ready():
+            try:
+                handoff = core_v1.read_namespaced_secret(
+                    handoff_secret, smoke.objectstore_namespace
+                )
+            except ApiException as exc:
+                if exc.status == 404:
+                    return False, f"handoff Secret {handoff_secret} does not exist yet"
+                raise
+            required = {"user_id", "access_key", "secret_key"}
+            missing = required - set(handoff.data or {})
+            if missing:
+                return False, f"handoff Secret is missing {', '.join(sorted(missing))}"
+            return True, ""
+
+        e2e_wait.until(
+            handoff_ready,
+            f"bootstrap handoff Secret {handoff_secret}",
+            timeout=smoke.timeout,
+        )
+        handoff = core_v1.read_namespaced_secret(handoff_secret, smoke.objectstore_namespace)
+        result = {
+            key: base64.b64decode(handoff.data[key]).decode("utf-8")
+            for key in ("access_key", "secret_key")
+        }
+        core_v1.delete_namespaced_secret(handoff_secret, smoke.objectstore_namespace)
+        _wait_secret_deleted(
+            core_v1,
+            handoff_secret,
+            smoke.objectstore_namespace,
+            f"bootstrap handoff Secret {handoff_secret}",
+            smoke.timeout,
         )
         secret = client.V1Secret(
             metadata=client.V1ObjectMeta(name=smoke.service_secret),
@@ -231,14 +348,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         )
         return core_v1.create_namespaced_secret(smoke.system_namespace, secret), state
     except Exception:
-        if state is not None:
-            _cleanup_bootstrap(state)
-        else:
-            try:
-                core_v1.delete_namespaced_pod(pod_name, smoke.objectstore_namespace, grace_period_seconds=0)
-            except ApiException as error:
-                if error.status != 404:
-                    raise
+        _cleanup_bootstrap(state)
         raise
 
 
