@@ -89,7 +89,7 @@ def test_signed_request_reports_json_http_errors(monkeypatch):
     assert raised.value.status == 403
 
 
-def test_choose_account_returns_first_preferred_match():
+def test_choose_account_respects_preferred_order_over_listing_order():
     calls = []
 
     def request(method, endpoint, path, params):
@@ -97,14 +97,16 @@ def test_choose_account_returns_first_preferred_match():
         if path == "/admin/metadata/account":
             return 200, json.dumps(["account-a", "account-b"])
         details = {
-            "account-a": {"id": "account-a", "name": "other"},
-            "account-b": {"id": "account-b", "name": "preferred"},
+            "account-a": {"id": "account-a", "name": "svc-cosi"},
+            "account-b": {"id": "account-b", "name": "org-1"},
         }
         return 200, json.dumps(details[params["id"]])
 
-    result = cosi_admin.choose_account("http://metadata.example", ["preferred"], request)
+    result = cosi_admin.choose_account(
+        "http://metadata.example", ["", "org-1", "svc-cosi"], request
+    )
 
-    assert result == {"id": "account-b", "name": "preferred"}
+    assert result == {"id": "account-b", "name": "org-1"}
     assert calls[-1] == ("GET", "/admin/account", {"id": "account-b"})
 
 
@@ -137,6 +139,28 @@ def test_create_returns_credentials_and_uses_put_response():
         "secret_key": "secret1",
     }
     assert calls[-1][0:2] == ("PUT", "/admin/user")
+
+
+def test_resolve_returns_account_and_user_id_without_creating_user():
+    calls = []
+
+    def request(method, endpoint, path, params):
+        calls.append((method, path, params))
+        if path == "/admin/metadata/account":
+            return 200, '["account-a"]'
+        if path == "/admin/account":
+            return 200, '{"id":"account-a","name":"org-1"}'
+        if path == "/admin/user":
+            raise cosi_admin.AdminApiError(method, path, 404, "missing")
+        raise AssertionError(f"unexpected request: {method} {path} {params}")
+
+    result = cosi_admin.resolve(args_for_create(), request_fn=request)
+
+    assert result == {
+        "account_id": "account-a",
+        "user_id": "account-asvc-cosi-smoke-os-1",
+    }
+    assert all(call[0] != "PUT" for call in calls)
 
 
 def test_publish_handoff_secret_uses_kubernetes_secret(monkeypatch, tmp_path):

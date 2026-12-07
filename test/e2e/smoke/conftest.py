@@ -6,7 +6,7 @@ import os
 import shlex
 import textwrap
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +59,13 @@ class BootstrapState:
     admin_endpoint: str
     user_id: str
     user_created: bool
+
+
+@dataclass(frozen=True)
+class PodExecResult:
+    stdout: str
+    stderr: str
+    returncode: Any
 
 
 def _env_int(name, default):
@@ -123,8 +130,8 @@ def _metadata_endpoint(core_v1, smoke):
     return f"http://{addresses[0]}:{ports[0]}"
 
 
-def _exec_pod(core_v1, namespace, pod_name, command):
-    return stream(
+def _exec_pod(core_v1, namespace, pod_name, command, *, check=True):
+    websocket = stream(
         core_v1.connect_get_namespaced_pod_exec,
         pod_name,
         namespace,
@@ -133,7 +140,35 @@ def _exec_pod(core_v1, namespace, pod_name, command):
         stdin=False,
         stdout=True,
         tty=False,
+        _preload_content=False,
     )
+    try:
+        websocket.run_forever()
+        result = PodExecResult(
+            stdout=websocket.read_stdout(),
+            stderr=websocket.read_stderr(),
+            returncode=websocket.returncode,
+        )
+    finally:
+        websocket.close()
+
+    if check and result.returncode != 0:
+        detail = result.stderr.strip() or "no stderr output"
+        raise RuntimeError(
+            f"exec in pod {namespace}/{pod_name} failed with exit code "
+            f"{result.returncode}: {detail}"
+        )
+    return result
+
+
+def _cleanup_bootstrap_after_error(state, error):
+    try:
+        _cleanup_bootstrap(state)
+    except Exception as cleanup_error:
+        # Keep the bootstrap failure as the primary error while retaining the
+        # cleanup failure as its cause for diagnosis.
+        raise error from cleanup_error
+    raise error
 
 
 def _cleanup_bootstrap(state):
@@ -142,40 +177,57 @@ def _cleanup_bootstrap(state):
         f" --endpoint {shlex.quote(state.admin_endpoint)}"
         f" --user-id {shlex.quote(state.user_id)}"
     ]
-    error = None
-    try:
-        if state.user_created and state.user_id:
-            _exec_pod(state.core_v1, state.namespace, state.pod_name, "\n".join(cleanup))
-    except Exception as exc:
-        error = exc
-    try:
-        state.core_v1.delete_namespaced_pod(state.pod_name, state.namespace, grace_period_seconds=0)
+    errors = []
+
+    def attempt(what, action):
+        try:
+            action()
+        except ApiException as exc:
+            if exc.status != 404:
+                errors.append((what, exc))
+        except Exception as exc:
+            errors.append((what, exc))
+
+    if state.user_created and state.user_id:
+        attempt(
+            "delete bootstrap IAM user",
+            lambda: _exec_pod(state.core_v1, state.namespace, state.pod_name, "\n".join(cleanup)),
+        )
+
+    def delete_pod():
+        try:
+            state.core_v1.delete_namespaced_pod(
+                state.pod_name, state.namespace, grace_period_seconds=0
+            )
+        except ApiException as exc:
+            if exc.status != 404:
+                raise
+            return
         _wait_pod_deleted(state.core_v1, state.pod_name, state.namespace, 120)
-    except ApiException as exc:
-        if exc.status != 404:
-            raise
-    try:
-        state.core_v1.delete_namespaced_secret(state.handoff_secret, state.namespace)
-    except ApiException as exc:
-        if exc.status != 404:
-            raise
-    try:
-        state.rbac.delete_namespaced_role_binding(state.role_binding, state.namespace)
-    except ApiException as exc:
-        if exc.status != 404:
-            raise
-    try:
-        state.rbac.delete_namespaced_role(state.role, state.namespace)
-    except ApiException as exc:
-        if exc.status != 404:
-            raise
-    try:
-        state.core_v1.delete_namespaced_service_account(state.service_account, state.namespace)
-    except ApiException as exc:
-        if exc.status != 404:
-            raise
-    if error is not None:
-        raise error
+
+    attempt("delete bootstrap pod", delete_pod)
+    attempt(
+        "delete bootstrap handoff Secret",
+        lambda: state.core_v1.delete_namespaced_secret(state.handoff_secret, state.namespace),
+    )
+    attempt(
+        "delete bootstrap RoleBinding",
+        lambda: state.rbac.delete_namespaced_role_binding(state.role_binding, state.namespace),
+    )
+    attempt(
+        "delete bootstrap Role",
+        lambda: state.rbac.delete_namespaced_role(state.role, state.namespace),
+    )
+    attempt(
+        "delete bootstrap ServiceAccount",
+        lambda: state.core_v1.delete_namespaced_service_account(
+            state.service_account, state.namespace
+        ),
+    )
+
+    if errors:
+        details = "; ".join(f"{what}: {error}" for what, error in errors)
+        raise RuntimeError(f"bootstrap cleanup failed: {details}") from errors[0][1]
 
 
 def _bootstrap_service_secret(core_v1, custom_objects, smoke):
@@ -192,13 +244,18 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
     handoff_secret = f"{pod_name}-credentials"
     rbac = client.RbacAuthorizationV1Api(core_v1.api_client)
     admin_script = ADMIN_MODULE_PATH.read_text(encoding="utf-8")
-    create_command = (
-        "python3 /tmp/cosi_admin.py create "
+    resolve_command = (
+        "python3 /tmp/cosi_admin.py resolve "
         f"--endpoint {shlex.quote(admin_endpoint)} "
         f"--user {shlex.quote(service_user)} "
         f"--preferred-account {shlex.quote(org_id)} "
         f"--preferred-account {shlex.quote('svc-cosi')} "
-        f"--preferred-account {shlex.quote(smoke.objectstore_name)} "
+        f"--preferred-account {shlex.quote(smoke.objectstore_name)}"
+    )
+    create_command = (
+        "python3 /tmp/cosi_admin.py create "
+        f"--endpoint {shlex.quote(admin_endpoint)} "
+        f"--user {shlex.quote(service_user)} "
         f"--handoff-secret-name {shlex.quote(handoff_secret)} "
         f"--handoff-secret-namespace {shlex.quote(smoke.objectstore_namespace)}"
     )
@@ -207,7 +264,8 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         "cat >/tmp/cosi_admin.py <<'PYTHON'\n"
         f"{admin_script}\n"
         "PYTHON\n"
-        "sleep 3600"
+        "touch /tmp/cosi_admin.ready\n"
+        "while :; do sleep 3600; done"
     )
     state = BootstrapState(
         core_v1,
@@ -245,7 +303,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
                     kind="Role",
                     name=role,
                 ),
-                subjects=[client.V1Subject(
+                subjects=[client.RbacV1Subject(
                     kind="ServiceAccount",
                     name=service_account,
                     namespace=smoke.objectstore_namespace,
@@ -271,37 +329,53 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
             ),
         )
         core_v1.create_namespaced_pod(smoke.objectstore_namespace, pod)
-    except Exception:
-        _cleanup_bootstrap(state)
-        raise
+    except Exception as error:
+        _cleanup_bootstrap_after_error(state, error)
     try:
         def running():
             current = core_v1.read_namespaced_pod(pod_name, smoke.objectstore_namespace)
             if current.status.phase == "Failed":
                 raise RuntimeError(f"bootstrap pod failed: {current.status.reason or 'unknown reason'}")
-            return current.status.phase == "Running", f"bootstrap pod phase is {current.status.phase}"
+            if current.status.phase != "Running":
+                return False, f"bootstrap pod phase is {current.status.phase}"
+            ready = _exec_pod(
+                core_v1,
+                smoke.objectstore_namespace,
+                pod_name,
+                "test -f /tmp/cosi_admin.ready",
+                check=False,
+            )
+            return ready.returncode == 0, "bootstrap module is not ready yet"
 
         e2e_wait.until(running, f"bootstrap pod {pod_name}", timeout=smoke.timeout)
-        result = json.loads(_exec_pod(
+        resolved = _exec_pod(
+            core_v1,
+            smoke.objectstore_namespace,
+            pod_name,
+            resolve_command,
+        )
+        resolved_lines = [line for line in resolved.stdout.splitlines() if line.strip()]
+        if not resolved_lines:
+            raise RuntimeError("bootstrap resolve command returned no JSON output")
+        identity = json.loads(resolved_lines[-1])
+        state = replace(
+            state,
+            user_id=identity["user_id"],
+            user_created=True,
+        )
+        create_command += f" --account-id {shlex.quote(identity['account_id'])}"
+        execution = _exec_pod(
             core_v1,
             smoke.objectstore_namespace,
             pod_name,
             create_command,
-        ).strip())
-        user_id = result["user_id"]
-        state = BootstrapState(
-            core_v1,
-            rbac,
-            smoke.objectstore_namespace,
-            pod_name,
-            service_account,
-            role,
-            role_binding,
-            handoff_secret,
-            admin_endpoint,
-            user_id,
-            True,
         )
+        output_lines = [line for line in execution.stdout.splitlines() if line.strip()]
+        if not output_lines:
+            raise RuntimeError("bootstrap create command returned no JSON output")
+        result = json.loads(output_lines[-1])
+        user_id = result["user_id"]
+        state = replace(state, user_id=user_id, user_created=True)
         def handoff_ready():
             try:
                 handoff = core_v1.read_namespaced_secret(
@@ -347,9 +421,8 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
             },
         )
         return core_v1.create_namespaced_secret(smoke.system_namespace, secret), state
-    except Exception:
-        _cleanup_bootstrap(state)
-        raise
+    except Exception as error:
+        _cleanup_bootstrap_after_error(state, error)
 
 
 def _get_custom(api, plural, name, namespace=None, *, group=GROUP, version=VERSION):
@@ -512,7 +585,7 @@ def service_secret(core_v1, custom_objects, smoke):
             raise
         try:
             secret, bootstrap = _bootstrap_service_secret(core_v1, custom_objects, smoke)
-        except (ApiException, RuntimeError) as error:
+        except Exception as error:
             pytest.fail(
                 f"could not bootstrap service Secret {smoke.system_namespace}/{smoke.service_secret}: {error}",
                 pytrace=False,
@@ -528,13 +601,20 @@ def service_secret(core_v1, custom_objects, smoke):
         yield secret.metadata.name
     finally:
         if created:
+            cleanup_errors = []
             try:
                 core_v1.delete_namespaced_secret(smoke.service_secret, smoke.system_namespace)
             except ApiException as exc:
                 if exc.status != 404:
-                    raise
+                    cleanup_errors.append(("delete service Secret", exc))
             if bootstrap is not None:
-                _cleanup_bootstrap(bootstrap)
+                try:
+                    _cleanup_bootstrap(bootstrap)
+                except Exception as error:
+                    cleanup_errors.append(("clean up bootstrap resources", error))
+            if cleanup_errors:
+                details = "; ".join(f"{what}: {error}" for what, error in cleanup_errors)
+                raise RuntimeError(f"service Secret cleanup failed: {details}") from cleanup_errors[0][1]
 
 
 @pytest.fixture(scope="session")
@@ -551,9 +631,32 @@ def objectstore_access_policy(custom_objects, smoke, target_namespace):
             }],
         },
     }
-    custom_objects.create_namespaced_custom_object(
-        POLICY_GROUP, POLICY_VERSION, target_namespace, POLICY_PLURAL, body
-    )
+    created = False
+    try:
+        custom_objects.create_namespaced_custom_object(
+            POLICY_GROUP, POLICY_VERSION, target_namespace, POLICY_PLURAL, body
+        )
+        created = True
+    except ApiException as exc:
+        if exc.status != 409:
+            raise
+        existing = _get_custom(
+            custom_objects,
+            POLICY_PLURAL,
+            name,
+            target_namespace,
+            group=POLICY_GROUP,
+            version=POLICY_VERSION,
+        )
+        expected = {
+            "name": smoke.objectstore_name,
+            "namespace": smoke.objectstore_namespace,
+        }
+        if expected not in existing.get("spec", {}).get("allowedObjectStore", []):
+            raise RuntimeError(
+                f"existing ObjectStoreAccessPolicy {target_namespace}/{name} does not "
+                f"allow ObjectStore {smoke.objectstore_ref}"
+            )
     try:
         yield _get_custom(
             custom_objects,
@@ -564,18 +667,19 @@ def objectstore_access_policy(custom_objects, smoke, target_namespace):
             version=POLICY_VERSION,
         )
     finally:
-        try:
-            custom_objects.delete_namespaced_custom_object(
-                POLICY_GROUP, POLICY_VERSION, target_namespace, POLICY_PLURAL, name
+        if created:
+            try:
+                custom_objects.delete_namespaced_custom_object(
+                    POLICY_GROUP, POLICY_VERSION, target_namespace, POLICY_PLURAL, name
+                )
+            except ApiException as exc:
+                if exc.status != 404:
+                    raise
+            e2e_wait.until(
+                lambda: _policy_deleted(custom_objects, target_namespace, name),
+                f"ObjectStoreAccessPolicy {target_namespace}/{name} deletion",
+                timeout=smoke.timeout,
             )
-        except ApiException as exc:
-            if exc.status != 404:
-                raise
-        e2e_wait.until(
-            lambda: _policy_deleted(custom_objects, target_namespace, name),
-            f"ObjectStoreAccessPolicy {target_namespace}/{name} deletion",
-            timeout=smoke.timeout,
-        )
 
 
 def _policy_deleted(custom_objects, namespace, name):
@@ -616,6 +720,7 @@ def bucket_class(custom_objects, smoke, service_secret, objectstore_access_polic
 @pytest.fixture(scope="session")
 def bucket_claim(custom_objects, smoke, target_namespace, bucket_class):
     name = f"pytest-cosi-claim-{uuid.uuid4().hex[:10]}"
+    bound_bucket_name = None
     body = {
         "apiVersion": f"{GROUP}/{VERSION}",
         "kind": "BucketClaim",
@@ -625,8 +730,17 @@ def bucket_claim(custom_objects, smoke, target_namespace, bucket_class):
     custom_objects.create_namespaced_custom_object(GROUP, VERSION, target_namespace, "bucketclaims", body)
     try:
         _wait_ready(custom_objects, "bucketclaims", name, target_namespace, f"BucketClaim {name}", smoke.timeout)
-        yield _get_custom(custom_objects, "bucketclaims", name, target_namespace)
+        claim = _get_custom(custom_objects, "bucketclaims", name, target_namespace)
+        bound_bucket_name = claim.get("status", {}).get("boundBucketName")
+        yield claim
     finally:
+        if not bound_bucket_name:
+            try:
+                current = _get_custom(custom_objects, "bucketclaims", name, target_namespace)
+                bound_bucket_name = current.get("status", {}).get("boundBucketName")
+            except ApiException as exc:
+                if exc.status != 404:
+                    raise
         _delete_custom(custom_objects, "bucketclaims", name, target_namespace)
         _wait_custom_deleted(
             custom_objects,
@@ -636,6 +750,15 @@ def bucket_claim(custom_objects, smoke, target_namespace, bucket_class):
             f"BucketClaim {name}",
             smoke.timeout,
         )
+        if bound_bucket_name:
+            _wait_custom_deleted(
+                custom_objects,
+                "buckets",
+                bound_bucket_name,
+                None,
+                f"Bucket {bound_bucket_name}",
+                smoke.timeout,
+            )
 
 
 def _wait_secret_deleted(core_v1, name, namespace, what, timeout):
@@ -770,7 +893,6 @@ def consumer_pod(core_v1, smoke, target_namespace, bucket_access):
         aws s3api delete-object --bucket "$bucket" --key "$key" \
           --endpoint-url "$endpoint" --region "$region" >/dev/null
         echo 'Object cleanup succeeded'
-        sleep 3600
     """).replace("OBJECT_KEY", object_key).strip()
     pod = {
         "apiVersion": "v1",
@@ -790,20 +912,30 @@ def consumer_pod(core_v1, smoke, target_namespace, bucket_access):
     }
     core_v1.create_namespaced_pod(target_namespace, pod)
     try:
-        def ready():
+        def completed():
             current = core_v1.read_namespaced_pod(name, target_namespace)
             statuses = current.status.container_statuses or []
-            if statuses and statuses[0].ready:
-                return True, ""
-            return False, f"pod phase is {current.status.phase}"
+            if current.status.phase == "Failed":
+                terminated = statuses[0].state.terminated if statuses else None
+                detail = (
+                    f"exit code {terminated.exit_code}: {terminated.reason or 'unknown reason'}"
+                    if terminated
+                    else current.status.reason or "unknown reason"
+                )
+                raise RuntimeError(f"consumer pod failed: {detail}")
+            if current.status.phase != "Succeeded":
+                return False, f"pod phase is {current.status.phase}"
+            if not statuses or not statuses[0].state.terminated:
+                return False, "consumer container has not terminated"
+            terminated = statuses[0].state.terminated
+            if terminated.exit_code != 0:
+                raise RuntimeError(
+                    f"consumer pod exited with code {terminated.exit_code}: "
+                    f"{terminated.reason or 'unknown reason'}"
+                )
+            return True, ""
 
-        e2e_wait.until(ready, f"consumer pod {name} to become ready", timeout=smoke.timeout)
-
-        def verified():
-            logs = core_v1.read_namespaced_pod_log(name, target_namespace)
-            return ("object verification succeeded" in logs, "object verification not reported yet")
-
-        e2e_wait.until(verified, f"consumer pod {name} to verify an object", timeout=smoke.timeout)
+        e2e_wait.until(completed, f"consumer pod {name} to complete", timeout=smoke.timeout)
         yield core_v1.read_namespaced_pod(name, target_namespace)
     finally:
         try:

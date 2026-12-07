@@ -117,8 +117,9 @@ def signed_request(method, endpoint, path, params, *, now=None, timeout=REQUEST_
 
 
 def choose_account(endpoint, preferred_names, request_fn=None):
-    """Select the first ObjectStore account whose name is preferred."""
+    """Select the highest-priority preferred ObjectStore account by name."""
     request_fn = request_fn or signed_request
+    preferred_names = [name for name in preferred_names if name]
     _, body = request_fn("GET", endpoint, "/admin/metadata/account", {})
     account_ids = json.loads(body)
     accounts = []
@@ -126,10 +127,13 @@ def choose_account(endpoint, preferred_names, request_fn=None):
         _, body = request_fn("GET", endpoint, "/admin/account", {"id": account_id})
         details = json.loads(body)
         accounts.append(details)
-        if details.get("name") in preferred_names:
-            return details
 
-    names = ", ".join(name for name in preferred_names if name)
+    for preferred_name in preferred_names:
+        for details in accounts:
+            if details.get("name") == preferred_name:
+                return details
+
+    names = ", ".join(preferred_names)
     available = ", ".join(details.get("name", "<unnamed>") for details in accounts)
     raise RuntimeError(
         f"no ObjectStore account matched [{names}]; available accounts: [{available}]"
@@ -181,7 +185,13 @@ def publish_handoff_secret(name, namespace, credentials):
 def create(args, *, request_fn=None):
     """Create a service user and return its credentials without persisting them."""
     request_fn = request_fn or signed_request
-    details = choose_account(args.endpoint, args.preferred_account, request_fn)
+    if getattr(args, "account_id", None):
+        _, body = request_fn(
+            "GET", args.endpoint, "/admin/account", {"id": args.account_id}
+        )
+        details = json.loads(body)
+    else:
+        details = choose_account(args.endpoint, args.preferred_account, request_fn)
     user_id = f"{details['id']}{args.user}"
     try:
         request_fn("GET", args.endpoint, "/admin/user", {"uid": user_id})
@@ -235,6 +245,20 @@ def create(args, *, request_fn=None):
         raise
 
 
+def resolve(args, *, request_fn=None):
+    """Resolve and validate an unused service-user identity without creating it."""
+    request_fn = request_fn or signed_request
+    details = choose_account(args.endpoint, args.preferred_account, request_fn)
+    user_id = f"{details['id']}{args.user}"
+    try:
+        request_fn("GET", args.endpoint, "/admin/user", {"uid": user_id})
+    except AdminApiError as error:
+        if error.status == 404:
+            return {"account_id": details["id"], "user_id": user_id}
+        raise
+    raise RuntimeError(f"IAM user {args.user!r} already exists without its COSI Secret")
+
+
 def delete(args, *, request_fn=None):
     """Delete a bootstrap user; deleting an absent user is successful."""
     request_fn = request_fn or signed_request
@@ -253,8 +277,14 @@ def build_parser():
     create_parser.add_argument("--endpoint", required=True)
     create_parser.add_argument("--user", required=True)
     create_parser.add_argument("--preferred-account", action="append", default=[])
+    create_parser.add_argument("--account-id")
     create_parser.add_argument("--handoff-secret-name")
     create_parser.add_argument("--handoff-secret-namespace")
+
+    resolve_parser = subparsers.add_parser("resolve")
+    resolve_parser.add_argument("--endpoint", required=True)
+    resolve_parser.add_argument("--user", required=True)
+    resolve_parser.add_argument("--preferred-account", action="append", default=[])
 
     delete_parser = subparsers.add_parser("delete")
     delete_parser.add_argument("--endpoint", required=True)
@@ -268,6 +298,8 @@ def main(argv=None):
         created = create(args)
         safe_output = {"user_id": created["user_id"]}
         print(json.dumps(safe_output, sort_keys=True))
+    elif args.action == "resolve":
+        print(json.dumps(resolve(args), sort_keys=True))
     else:
         delete(args)
     return 0
