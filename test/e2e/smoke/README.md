@@ -7,7 +7,10 @@ The layout follows the resource boundary directly:
 
 ```text
 smoke/
-└── conftest.py       # shared Supervisor fixtures and lifecycle helpers
+├── conftest.py       # shared Supervisor fixtures and lifecycle helpers
+├── cosi_admin.py     # standalone admin API bootstrap module copied into the pod
+├── consumer_pod/     # consumer-pod Secret-mount smoke assertion
+└── crs/              # resource-specific smoke assertions
 ```
 
 Run feature smoke scenarios after setting `smoke.objectstore_name` in the selected YAML file
@@ -29,3 +32,15 @@ make test-e2e CONFIG=test/e2e/config/examples/supervisor.yaml \
 The shared fixture validates the cluster and creates the target namespace when needed. Resource
 fixtures and assertions live with the provisioning and BucketAccess implementations so each
 feature PR carries only its own end-to-end coverage.
+
+The admin bootstrap module has no Kubernetes or third-party dependencies because it is copied
+into the short-lived Python bootstrap pod. Its request signing, account selection, in-memory
+credential handoff, error handling, and cleanup behavior are covered by:
+
+```bash
+pytest test/e2e/unit -m unit
+```
+
+The bootstrap CLI never prints access or secret keys. It publishes them to a short-lived Secret
+through the pod ServiceAccount; the fixture reads and deletes that handoff before creating the
+driver Secret.
