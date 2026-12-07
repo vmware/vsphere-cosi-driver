@@ -9,6 +9,7 @@ The layout follows the resource boundary directly:
 smoke/
 ├── conftest.py       # shared Supervisor fixtures and lifecycle helpers
 ├── cosi_admin.py     # standalone admin API bootstrap module copied into the pod
+├── consumer_pod/     # consumer-pod Secret-mount smoke assertion
 └── crs/              # resource-specific smoke assertions
 ```
 

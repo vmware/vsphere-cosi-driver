@@ -18,8 +18,8 @@ from kubernetes.stream import stream
 import e2e_wait
 
 
-GROUP = "objectstorage.k8s.io"
-VERSION = "v1alpha2"
+COSI_GROUP = "objectstorage.k8s.io"
+COSI_VERSION = "v1alpha2"
 OBJECTSTORE_GROUP = "objectstore.vsan.broadcom.com"
 OBJECTSTORE_VERSION = "v1alpha1"
 OBJECTSTORE_PLURAL = "objectstores"
@@ -29,8 +29,11 @@ POLICY_PLURAL = "objectstoreaccesspolicies"
 POLICY_NAME = "default"
 ADMIN_SECRET_NAME = "vboss-admin-secret"
 SERVICE_SECRET_PREFIX = "svc-cosi-"
-DEFAULT_REGION = "us-east-1"
+REGION = "us-east-1"
+BOOTSTRAP_POD_DEADLINE_SECONDS = 24 * 60 * 60
+CONSUMER_USER_ID = 65534
 ADMIN_MODULE_PATH = Path(__file__).with_name("cosi_admin.py")
+
 
 @dataclass(frozen=True)
 class SmokeConfig:
@@ -44,6 +47,12 @@ class SmokeConfig:
     consumer_image: str
     bootstrap_image: str
     timeout: int
+
+
+@dataclass(frozen=True)
+class BucketAccessFixture:
+    resource: dict
+    secret_name: str
 
 
 @dataclass(frozen=True)
@@ -268,17 +277,17 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         "while :; do sleep 3600; done"
     )
     state = BootstrapState(
-        core_v1,
-        rbac,
-        smoke.objectstore_namespace,
-        pod_name,
-        service_account,
-        role,
-        role_binding,
-        handoff_secret,
-        admin_endpoint,
-        "",
-        False,
+        core_v1=core_v1,
+        rbac=rbac,
+        namespace=smoke.objectstore_namespace,
+        pod_name=pod_name,
+        service_account=service_account,
+        role=role,
+        role_binding=role_binding,
+        handoff_secret=handoff_secret,
+        admin_endpoint=admin_endpoint,
+        user_id="",
+        user_created=False,
     )
     try:
         core_v1.create_namespaced_service_account(
@@ -315,6 +324,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
             spec=client.V1PodSpec(
                 restart_policy="Never",
                 service_account_name=service_account,
+                active_deadline_seconds=BOOTSTRAP_POD_DEADLINE_SECONDS,
                 containers=[client.V1Container(
                     name="bootstrap",
                     image=smoke.bootstrap_image,
@@ -332,6 +342,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
     except Exception as error:
         _cleanup_bootstrap_after_error(state, error)
     try:
+
         def running():
             current = core_v1.read_namespaced_pod(pod_name, smoke.objectstore_namespace)
             if current.status.phase == "Failed":
@@ -361,6 +372,8 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         state = replace(
             state,
             user_id=identity["user_id"],
+            # The resolve/create sequence assumes bootstrap runs for this
+            # service user are serialized; the service Secret name is shared.
             user_created=True,
         )
         create_command += f" --account-id {shlex.quote(identity['account_id'])}"
@@ -376,6 +389,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         result = json.loads(output_lines[-1])
         user_id = result["user_id"]
         state = replace(state, user_id=user_id, user_created=True)
+
         def handoff_ready():
             try:
                 handoff = core_v1.read_namespaced_secret(
@@ -417,7 +431,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
                 "secret": result["secret_key"],
                 "iamEndpoint": admin_endpoint,
                 "s3Endpoint": s3_endpoint,
-                "region": DEFAULT_REGION,
+                "region": REGION,
             },
         )
         return core_v1.create_namespaced_secret(smoke.system_namespace, secret), state
@@ -425,7 +439,7 @@ def _bootstrap_service_secret(core_v1, custom_objects, smoke):
         _cleanup_bootstrap_after_error(state, error)
 
 
-def _get_custom(api, plural, name, namespace=None, *, group=GROUP, version=VERSION):
+def _get_custom(api, plural, name, namespace=None, *, group=COSI_GROUP, version=COSI_VERSION):
     if namespace is None:
         return api.get_cluster_custom_object(group, version, plural, name)
     return api.get_namespaced_custom_object(group, version, namespace, plural, name)
@@ -434,9 +448,9 @@ def _get_custom(api, plural, name, namespace=None, *, group=GROUP, version=VERSI
 def _delete_custom(api, plural, name, namespace=None):
     try:
         if namespace is None:
-            api.delete_cluster_custom_object(GROUP, VERSION, plural, name)
+            api.delete_cluster_custom_object(COSI_GROUP, COSI_VERSION, plural, name)
         else:
-            api.delete_namespaced_custom_object(GROUP, VERSION, namespace, plural, name)
+            api.delete_namespaced_custom_object(COSI_GROUP, COSI_VERSION, namespace, plural, name)
     except ApiException as exc:
         if exc.status != 404:
             raise
@@ -698,7 +712,7 @@ def _policy_deleted(custom_objects, namespace, name):
 def bucket_class(custom_objects, smoke, service_secret, objectstore_access_policy):
     name = f"pytest-cosi-bc-{uuid.uuid4().hex[:10]}"
     body = {
-        "apiVersion": f"{GROUP}/{VERSION}",
+        "apiVersion": f"{COSI_GROUP}/{COSI_VERSION}",
         "kind": "BucketClass",
         "metadata": {"name": name},
         "spec": {
@@ -709,7 +723,7 @@ def bucket_class(custom_objects, smoke, service_secret, objectstore_access_polic
             },
         },
     }
-    custom_objects.create_cluster_custom_object(GROUP, VERSION, "bucketclasses", body)
+    custom_objects.create_cluster_custom_object(COSI_GROUP, COSI_VERSION, "bucketclasses", body)
     try:
         yield _get_custom(custom_objects, "bucketclasses", name)
     finally:
@@ -722,12 +736,14 @@ def bucket_claim(custom_objects, smoke, target_namespace, bucket_class):
     name = f"pytest-cosi-claim-{uuid.uuid4().hex[:10]}"
     bound_bucket_name = None
     body = {
-        "apiVersion": f"{GROUP}/{VERSION}",
+        "apiVersion": f"{COSI_GROUP}/{COSI_VERSION}",
         "kind": "BucketClaim",
         "metadata": {"name": name, "namespace": target_namespace},
         "spec": {"bucketClassName": bucket_class["metadata"]["name"], "protocols": ["S3"]},
     }
-    custom_objects.create_namespaced_custom_object(GROUP, VERSION, target_namespace, "bucketclaims", body)
+    custom_objects.create_namespaced_custom_object(
+        COSI_GROUP, COSI_VERSION, target_namespace, "bucketclaims", body
+    )
     try:
         _wait_ready(custom_objects, "bucketclaims", name, target_namespace, f"BucketClaim {name}", smoke.timeout)
         claim = _get_custom(custom_objects, "bucketclaims", name, target_namespace)
@@ -778,7 +794,7 @@ def _wait_secret_deleted(core_v1, name, namespace, what, timeout):
 def bucket_access_class(custom_objects, smoke, service_secret):
     name = f"pytest-cosi-bac-{uuid.uuid4().hex[:10]}"
     body = {
-        "apiVersion": f"{GROUP}/{VERSION}",
+        "apiVersion": f"{COSI_GROUP}/{COSI_VERSION}",
         "kind": "BucketAccessClass",
         "metadata": {"name": name},
         "spec": {
@@ -787,7 +803,9 @@ def bucket_access_class(custom_objects, smoke, service_secret):
             "parameters": {"objectStore": smoke.objectstore_ref},
         },
     }
-    custom_objects.create_cluster_custom_object(GROUP, VERSION, "bucketaccessclasses", body)
+    custom_objects.create_cluster_custom_object(
+        COSI_GROUP, COSI_VERSION, "bucketaccessclasses", body
+    )
     try:
         yield _get_custom(custom_objects, "bucketaccessclasses", name)
     finally:
@@ -807,7 +825,7 @@ def bucket_access(custom_objects, core_v1, smoke, target_namespace, bucket_claim
     name = f"pytest-cosi-access-{uuid.uuid4().hex[:10]}"
     secret_name = f"pytest-cosi-secret-{uuid.uuid4().hex[:10]}"
     body = {
-        "apiVersion": f"{GROUP}/{VERSION}",
+        "apiVersion": f"{COSI_GROUP}/{COSI_VERSION}",
         "kind": "BucketAccess",
         "metadata": {"name": name, "namespace": target_namespace},
         "spec": {
@@ -820,7 +838,9 @@ def bucket_access(custom_objects, core_v1, smoke, target_namespace, bucket_claim
             "protocol": "S3",
         },
     }
-    custom_objects.create_namespaced_custom_object(GROUP, VERSION, target_namespace, "bucketaccesses", body)
+    custom_objects.create_namespaced_custom_object(
+        COSI_GROUP, COSI_VERSION, target_namespace, "bucketaccesses", body
+    )
     try:
         _wait_ready(custom_objects, "bucketaccesses", name, target_namespace, f"BucketAccess {name}", smoke.timeout)
 
@@ -835,8 +855,7 @@ def bucket_access(custom_objects, core_v1, smoke, target_namespace, bucket_claim
 
         e2e_wait.until(secret_ready, f"BucketAccess Secret {secret_name}", timeout=smoke.timeout)
         result = _get_custom(custom_objects, "bucketaccesses", name, target_namespace)
-        result["_access_secret_name"] = secret_name
-        yield result
+        yield BucketAccessFixture(resource=result, secret_name=secret_name)
     finally:
         _delete_custom(custom_objects, "bucketaccesses", name, target_namespace)
         _wait_custom_deleted(
@@ -900,18 +919,33 @@ def consumer_pod(core_v1, smoke, target_namespace, bucket_access):
         "metadata": {"name": name, "namespace": target_namespace},
         "spec": {
             "restartPolicy": "Never",
-            "securityContext": {"runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534},
+            "securityContext": {
+                "runAsUser": CONSUMER_USER_ID,
+                "runAsGroup": CONSUMER_USER_ID,
+                "fsGroup": CONSUMER_USER_ID,
+            },
             "containers": [{
                 "name": "consumer",
                 "image": smoke.consumer_image,
                 "command": ["/bin/sh", "-c", script],
-                "volumeMounts": [{"name": "access-secret", "mountPath": "/var/run/cosi-access", "readOnly": True}],
+                "volumeMounts": [{
+                    "name": "access-secret",
+                    "mountPath": "/var/run/cosi-access",
+                    "readOnly": True,
+                }],
             }],
-            "volumes": [{"name": "access-secret", "secret": {"secretName": bucket_access["_access_secret_name"], "defaultMode": 0o440}}],
+            "volumes": [{
+                "name": "access-secret",
+                "secret": {
+                    "secretName": bucket_access.secret_name,
+                    "defaultMode": 0o440,
+                },
+            }],
         },
     }
     core_v1.create_namespaced_pod(target_namespace, pod)
     try:
+
         def completed():
             current = core_v1.read_namespaced_pod(name, target_namespace)
             statuses = current.status.container_statuses or []

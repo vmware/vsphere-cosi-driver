@@ -79,6 +79,7 @@ def test_signed_request_reports_json_http_errors(monkeypatch):
         {},
         io.BytesIO(b'{"Message":"access denied"}'),
     )
+
     def open_request(*args, **kwargs):
         raise error
 
@@ -139,6 +140,30 @@ def test_create_returns_credentials_and_uses_put_response():
         "secret_key": "secret1",
     }
     assert calls[-1][0:2] == ("PUT", "/admin/user")
+
+
+def test_create_uses_resolved_account_id():
+    calls = []
+    args = SimpleNamespace(
+        endpoint="http://metadata.example:8080",
+        user="svc-cosi-smoke-os-1",
+        account_id="account-a",
+        preferred_account=[],
+    )
+
+    def request(method, endpoint, path, params):
+        calls.append((method, path, params))
+        if path == "/admin/account":
+            return 200, '{"id":"account-a","name":"org-1"}'
+        if method == "GET":
+            raise cosi_admin.AdminApiError(method, path, 404, "missing")
+        return 200, '{"keys":[{"access_key":"AKIA1","secret_key":"secret1"}]}'
+
+    result = cosi_admin.create(args, request_fn=request)
+
+    assert result["user_id"] == "account-asvc-cosi-smoke-os-1"
+    assert calls[0] == ("GET", "/admin/account", {"id": "account-a"})
+    assert all(path != "/admin/metadata/account" for _, path, _ in calls)
 
 
 def test_resolve_returns_account_and_user_id_without_creating_user():

@@ -1,7 +1,7 @@
 def test_bucket_access_is_ready_and_has_secret(bucket_access, target_namespace, core_v1):
     """BucketAccess must become ready and publish a complete mounted Secret contract."""
-    assert bucket_access["status"]["readyToUse"] is True
-    secret = core_v1.read_namespaced_secret(bucket_access["_access_secret_name"], target_namespace)
+    assert bucket_access.resource["status"]["readyToUse"] is True
+    secret = core_v1.read_namespaced_secret(bucket_access.secret_name, target_namespace)
     required = {
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",
