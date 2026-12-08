@@ -34,7 +34,62 @@ import (
 	"google.golang.org/grpc/status"
 
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
+
+type rotatingResolver struct {
+	cfg *store.ServiceConfig
+}
+
+func (r *rotatingResolver) Resolve(context.Context, map[string]string) (*store.ServiceConfig, error) {
+	return r.cfg, nil
+}
+
+func TestProviderCachesBackendAndRefreshesOnConfigurationChange(t *testing.T) {
+	resolver := &rotatingResolver{cfg: &store.ServiceConfig{
+		AccessKey:   "access-v1",
+		SecretKey:   "secret-v1",
+		IAMEndpoint: "http://iam.example",
+		S3Endpoint:  "http://s3.example",
+		Region:      "us-east-1",
+	}}
+	provider := NewProvider(resolver)
+	parameters := map[string]string{cositypes.ParameterObjectStore: "rapid/os"}
+
+	first, err := provider.ForObjectStore(context.Background(), parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := provider.ForObjectStore(context.Background(), parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatal("provider rebuilt an unchanged ObjectStore backend")
+	}
+
+	resolver.cfg = &store.ServiceConfig{
+		AccessKey:   "access-v2",
+		SecretKey:   "secret-v2",
+		IAMEndpoint: "http://iam.example",
+		S3Endpoint:  "http://s3.example",
+		Region:      "us-east-1",
+	}
+	rotated, err := provider.ForObjectStore(context.Background(), parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated == first {
+		t.Fatal("provider reused a backend after credential rotation")
+	}
+	again, err := provider.ForObjectStore(context.Background(), parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != rotated {
+		t.Fatal("provider did not reuse the refreshed backend")
+	}
+}
 
 func newTestBackend(t *testing.T, handler http.Handler) (*awsBackend, func()) {
 	t.Helper()

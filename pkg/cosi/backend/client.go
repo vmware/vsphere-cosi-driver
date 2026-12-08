@@ -18,12 +18,15 @@ package backend
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -37,6 +40,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
 const requestTimeout = 30 * time.Second
@@ -67,12 +71,21 @@ type awsBackend struct {
 
 type provider struct {
 	resolver store.ServiceResolver
+	mu       sync.Mutex
+	backends map[string]cachedBackend
 }
 
-// NewProvider returns a Provider that builds an SDK-backed ObjectStoreBackend from the svc-cosi
-// credential on every call, so a rotated key is picked up at once.
+type cachedBackend struct {
+	fingerprint string
+	backend     *awsBackend
+}
+
+// NewProvider returns a Provider that caches one SDK-backed ObjectStoreBackend per
+// ObjectStore. The cache is replaced when the resolved svc-cosi credential or
+// endpoint configuration changes, so rotation is picked up without rebuilding an
+// SDK client for every RPC.
 func NewProvider(resolver store.ServiceResolver) Provider {
-	return &provider{resolver: resolver}
+	return &provider{resolver: resolver, backends: make(map[string]cachedBackend)}
 }
 
 func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]string) (ObjectStoreBackend, error) {
@@ -80,7 +93,52 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	if err != nil {
 		return nil, err
 	}
-	return NewObjectStoreBackend(cfg)
+	fingerprint := serviceConfigFingerprint(cfg)
+	key := parameters[cositypes.ParameterObjectStore]
+
+	p.mu.Lock()
+	cached, ok := p.backends[key]
+	if ok && cached.fingerprint == fingerprint {
+		p.mu.Unlock()
+		return cached.backend, nil
+	}
+	p.mu.Unlock()
+
+	backendInterface, err := NewObjectStoreBackend(cfg)
+	if err != nil {
+		return nil, err
+	}
+	backend := backendInterface.(*awsBackend)
+
+	p.mu.Lock()
+	// Another request may have populated the cache while this backend was being
+	// constructed. Reuse that client and close the unused transport's idle conns.
+	if cached, ok := p.backends[key]; ok && cached.fingerprint == fingerprint {
+		p.mu.Unlock()
+		backend.closeIdleConnections()
+		return cached.backend, nil
+	}
+	old := p.backends[key]
+	p.backends[key] = cachedBackend{fingerprint: fingerprint, backend: backend}
+	p.mu.Unlock()
+	if old.backend != nil {
+		old.backend.closeIdleConnections()
+	}
+	return backend, nil
+}
+
+func serviceConfigFingerprint(cfg *store.ServiceConfig) string {
+	h := sha256.New()
+	for _, field := range [][]byte{
+		[]byte(cfg.AccessKey), []byte(cfg.SecretKey), []byte(cfg.IAMEndpoint),
+		[]byte(cfg.S3Endpoint), []byte(cfg.Region), cfg.CA,
+	} {
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
+		_, _ = h.Write(length[:])
+		_, _ = h.Write(field)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // NewObjectStoreBackend builds an ObjectStoreBackend for the given svc-cosi credential.
@@ -95,6 +153,12 @@ func NewObjectStoreBackend(cfg *store.ServiceConfig) (ObjectStoreBackend, error)
 	})
 	b.s3 = b.newS3(cfg.AccessKey, cfg.SecretKey)
 	return b, nil
+}
+
+func (b *awsBackend) closeIdleConnections() {
+	if b.http != nil {
+		b.http.CloseIdleConnections()
+	}
 }
 
 func newHTTPClient(ca []byte) (*http.Client, error) {
