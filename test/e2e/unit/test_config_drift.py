@@ -46,3 +46,28 @@ def test_shipped_config_matches_deploy_script():
     assert cfg.driver.deployment == _script_var("DRIVER_DEPLOY")
     assert cfg.controller.namespace == _script_var("CONTROLLER_NS")
     assert cfg.controller.deployment == _script_var("CONTROLLER_DEPLOY")
+
+
+def test_sidecar_exposes_local_health_and_metrics_endpoints():
+    deploy = _supervisor_deployment()
+    sidecar = next(
+        container
+        for container in deploy["spec"]["template"]["spec"]["containers"]
+        if container["name"] == "objectstorage-provisioner-sidecar"
+    )
+    assert "--health-probe-bind-address=127.0.0.1:8081" in sidecar["args"]
+    assert "--metrics-bind-address=127.0.0.1:8080" in sidecar["args"]
+    assert sidecar["livenessProbe"] == {
+        "httpGet": {"host": "127.0.0.1", "path": "/healthz", "port": 8081},
+        "initialDelaySeconds": 10,
+        "periodSeconds": 10,
+    }
+    assert sidecar["readinessProbe"] == {
+        "httpGet": {"host": "127.0.0.1", "path": "/readyz", "port": 8081},
+        "initialDelaySeconds": 5,
+        "periodSeconds": 5,
+    }
+    security = sidecar["securityContext"]
+    assert security["allowPrivilegeEscalation"] is False
+    assert security["capabilities"]["drop"] == ["ALL"]
+    assert security["seccompProfile"] == {"type": "RuntimeDefault"}
