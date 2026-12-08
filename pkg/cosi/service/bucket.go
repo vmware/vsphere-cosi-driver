@@ -103,7 +103,7 @@ func (s *ProvisionerServer) DriverGetBucket(
 	if err := validateBucketName(bucket); err != nil {
 		return nil, err
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	if err := validateProtocols(req.GetProtocols()); err != nil {
@@ -134,7 +134,7 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	if err := validateManagedBucket(bucket); err != nil {
 		return nil, err
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	// Do not re-authorize cleanup through the namespace's ObjectStoreAccessPolicy.
