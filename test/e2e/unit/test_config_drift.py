@@ -48,7 +48,7 @@ def test_shipped_config_matches_deploy_script():
     assert cfg.controller.deployment == _script_var("CONTROLLER_DEPLOY")
 
 
-def test_sidecar_exposes_local_health_and_metrics_endpoints():
+def test_sidecar_exposes_local_health_endpoints_without_metrics_listener():
     deploy = _supervisor_deployment()
     sidecar = next(
         container
@@ -56,7 +56,7 @@ def test_sidecar_exposes_local_health_and_metrics_endpoints():
         if container["name"] == "objectstorage-provisioner-sidecar"
     )
     assert "--health-probe-bind-address=127.0.0.1:8081" in sidecar["args"]
-    assert "--metrics-bind-address=127.0.0.1:8080" in sidecar["args"]
+    assert not any(arg.startswith("--metrics-bind-address=") for arg in sidecar["args"])
     assert sidecar["livenessProbe"] == {
         "httpGet": {"host": "127.0.0.1", "path": "/healthz", "port": 8081},
         "initialDelaySeconds": 10,
