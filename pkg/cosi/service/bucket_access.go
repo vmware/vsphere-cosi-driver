@@ -61,9 +61,15 @@ func (s *ProvisionerServer) ensureCredential(
 					return nil, fail(err)
 				}
 			}
-			// Repeat grant: keep the key, put the policy back in case someone edited it.
-			if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
+			// Repeat grant: keep the key and repair the policy only when it changed.
+			existing, err := be.GetUserPolicy(ctx, user, cositypes.AccessPolicyName)
+			if err != nil && !errors.Is(err, backend.ErrNotFound) {
 				return nil, fail(err)
+			}
+			if err != nil || existing != document {
+				if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
+					return nil, fail(err)
+				}
 			}
 			return stored, nil
 		case err != nil && !errors.Is(err, backend.ErrNotFound):
@@ -214,7 +220,10 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	}
 	fingerprint := grantFingerprint(req, accesses)
 
-	unlock := s.locks.lock("user/" + user)
+	unlock, err := s.locks.lockContext(ctx, "user/"+user)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
@@ -282,7 +291,10 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 		return nil, err
 	}
 
-	unlock := s.locks.lock("user/" + user)
+	unlock, err := s.locks.lockContext(ctx, "user/"+user)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
