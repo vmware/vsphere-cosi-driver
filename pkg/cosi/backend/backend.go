@@ -51,6 +51,7 @@ type ObjectStoreBackend interface {
 
 	CreateUser(ctx context.Context, user string) error
 	DeleteUser(ctx context.Context, user string) error
+	GetUserPolicy(ctx context.Context, user, policyName string) (string, error)
 	PutUserPolicy(ctx context.Context, user, policyName, document string) error
 	DeleteUserPolicy(ctx context.Context, user, policyName string) error
 	ListAccessKeys(ctx context.Context, user string) ([]string, error)

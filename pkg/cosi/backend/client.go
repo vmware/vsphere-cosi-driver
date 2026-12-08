@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -48,6 +49,7 @@ const (
 	operationDeleteBucket     operation = "DeleteBucket"
 	operationCreateUser       operation = "CreateUser"
 	operationDeleteUser       operation = "DeleteUser"
+	operationGetUserPolicy    operation = "GetUserPolicy"
 	operationPutUserPolicy    operation = "PutUserPolicy"
 	operationDeleteUserPolicy operation = "DeleteUserPolicy"
 	operationListAccessKeys   operation = "ListAccessKeys"
@@ -178,6 +180,24 @@ func (b *awsBackend) CreateUser(ctx context.Context, user string) error {
 func (b *awsBackend) DeleteUser(ctx context.Context, user string) error {
 	_, err := b.iam.DeleteUser(ctx, &iam.DeleteUserInput{UserName: aws.String(user)})
 	return classify(operationDeleteUser, err)
+}
+
+func (b *awsBackend) GetUserPolicy(ctx context.Context, user, policyName string) (string, error) {
+	out, err := b.iam.GetUserPolicy(ctx, &iam.GetUserPolicyInput{
+		UserName:   aws.String(user),
+		PolicyName: aws.String(policyName),
+	})
+	if err != nil {
+		return "", classify(operationGetUserPolicy, err)
+	}
+	if out.PolicyDocument == nil {
+		return "", errors.New("GetUserPolicy returned no policy document")
+	}
+	document, err := url.QueryUnescape(aws.ToString(out.PolicyDocument))
+	if err != nil {
+		return "", fmt.Errorf("decode GetUserPolicy document: %w", err)
+	}
+	return document, nil
 }
 
 func (b *awsBackend) PutUserPolicy(ctx context.Context, user, policyName, document string) error {
