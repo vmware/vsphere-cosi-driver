@@ -18,11 +18,20 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
 )
@@ -112,5 +121,171 @@ func TestBucketExistsAcceptsHTTPNotFoundWithoutErrorCode(t *testing.T) {
 	}
 	if exists {
 		t.Fatal("BucketExists returned true for HTTP 404")
+	}
+}
+
+func TestBareHTTP404IsNotSuccessForDeleteOperations(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(*awsBackend) error
+	}{
+		{
+			name: "delete bucket",
+			call: func(be *awsBackend) error {
+				return be.DeleteBucket(context.Background(), "reports")
+			},
+		},
+		{
+			name: "delete user",
+			call: func(be *awsBackend) error {
+				return be.DeleteUser(context.Background(), "ba-user")
+			},
+		},
+		{
+			name: "delete user policy",
+			call: func(be *awsBackend) error {
+				return be.DeleteUserPolicy(context.Background(), "ba-user", "cosi")
+			},
+		},
+		{
+			name: "delete access key",
+			call: func(be *awsBackend) error {
+				return be.DeleteAccessKey(context.Background(), "ba-user", "access-key")
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			be, closeServer := newTestBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.NotFound(w, r)
+			}))
+			defer closeServer()
+
+			err := tc.call(be)
+			if err == nil {
+				t.Fatal("bare HTTP 404 was treated as a successful delete")
+			}
+			if errors.Is(err, ErrNotFound) {
+				t.Fatalf("bare HTTP 404 was classified as an idempotent not-found result: %v", err)
+			}
+		})
+	}
+}
+
+func TestClassifyIsOperationAware(t *testing.T) {
+	responseError := func(statusCode int) error {
+		return &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{
+				Response: &http.Response{StatusCode: statusCode},
+			},
+			Err: errors.New("HTML error page"),
+		}
+	}
+	sdkDerivedNotFound := &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{
+			Response: &http.Response{StatusCode: http.StatusNotFound},
+		},
+		Err: &smithy.GenericAPIError{Code: "NotFound", Message: "Not Found", Fault: smithy.FaultClient},
+	}
+
+	tests := []struct {
+		name          string
+		op            operation
+		err           error
+		wantSentinel  error
+		wantStatus    codes.Code
+		wantSameError bool
+	}{
+		{
+			name:         "head bucket accepts code-less 404",
+			op:           operationHeadBucket,
+			err:          responseError(http.StatusNotFound),
+			wantSentinel: ErrNotFound,
+		},
+		{
+			name:          "delete bucket keeps code-less 404 retryable",
+			op:            operationDeleteBucket,
+			err:           responseError(http.StatusNotFound),
+			wantSameError: true,
+		},
+		{
+			name:          "IAM keeps code-less 404 retryable",
+			op:            operationDeleteUser,
+			err:           responseError(http.StatusNotFound),
+			wantSameError: true,
+		},
+		{
+			name:         "head bucket accepts SDK-derived code-less 404",
+			op:           operationHeadBucket,
+			err:          sdkDerivedNotFound,
+			wantSentinel: ErrNotFound,
+		},
+		{
+			name:          "delete bucket rejects SDK-derived code-less 404",
+			op:            operationDeleteBucket,
+			err:           sdkDerivedNotFound,
+			wantSameError: true,
+		},
+		{
+			name:         "S3 no such bucket uses API code",
+			op:           operationDeleteBucket,
+			err:          &s3types.NoSuchBucket{Message: aws.String("bucket does not exist")},
+			wantSentinel: ErrNotFound,
+		},
+		{
+			name:         "IAM no such entity uses API code",
+			op:           operationDeleteUser,
+			err:          &iamtypes.NoSuchEntityException{Message: aws.String("user does not exist")},
+			wantSentinel: ErrNotFound,
+		},
+		{
+			name:       "invalid bucket name is terminal",
+			op:         operationCreateBucket,
+			err:        &smithy.GenericAPIError{Code: "InvalidBucketName", Message: "invalid bucket name", Fault: smithy.FaultClient},
+			wantStatus: codes.InvalidArgument,
+		},
+		{
+			name:       "invalid IAM input is terminal",
+			op:         operationCreateUser,
+			err:        &iamtypes.InvalidInputException{Message: aws.String("invalid user name")},
+			wantStatus: codes.InvalidArgument,
+		},
+		{
+			name:       "malformed policy is terminal",
+			op:         operationPutUserPolicy,
+			err:        &iamtypes.MalformedPolicyDocumentException{Message: aws.String("malformed policy")},
+			wantStatus: codes.InvalidArgument,
+		},
+		{
+			name:       "delete conflict is terminal",
+			op:         operationDeleteUser,
+			err:        &iamtypes.DeleteConflictException{Message: aws.String("user has attached keys")},
+			wantStatus: codes.FailedPrecondition,
+		},
+		{
+			name:       "clock skew remains retryable with a useful status",
+			op:         operationCreateBucket,
+			err:        &smithy.GenericAPIError{Code: "RequestTimeTooSkewed", Message: "request time too skewed", Fault: smithy.FaultClient},
+			wantStatus: codes.Unavailable,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classify(tc.op, tc.err)
+			if got == nil {
+				t.Fatal("classify returned nil")
+			}
+			if tc.wantSentinel != nil && !errors.Is(got, tc.wantSentinel) {
+				t.Fatalf("classify(%s) = %v, want %v", tc.op, got, tc.wantSentinel)
+			}
+			if tc.wantStatus != codes.OK && status.Code(got) != tc.wantStatus {
+				t.Fatalf("classify(%s) status = %v, want %v: %v", tc.op, status.Code(got), tc.wantStatus, got)
+			}
+			if tc.wantSameError && got != tc.err {
+				t.Fatalf("classify(%s) returned %T, want original %T: %v", tc.op, got, tc.err, got)
+			}
+		})
 	}
 }
