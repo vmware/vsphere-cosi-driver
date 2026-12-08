@@ -24,7 +24,50 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+func TestWithRPCDeadlineBoundsHandler(t *testing.T) {
+	interceptor := withRPCDeadline(10 * time.Millisecond)
+	_, err := interceptor(
+		context.Background(),
+		nil,
+		&grpc.UnaryServerInfo{FullMethod: "/test/slow"},
+		func(ctx context.Context, _ any) (any, error) {
+			<-ctx.Done()
+			return nil, status.Error(codes.DeadlineExceeded, ctx.Err().Error())
+		},
+	)
+	if status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("status code = %v, want DeadlineExceeded", status.Code(err))
+	}
+}
+
+func TestWithRPCDeadlinePreservesCallerDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	start := time.Now()
+	_, err := withRPCDeadline(time.Nanosecond)(
+		ctx,
+		nil,
+		&grpc.UnaryServerInfo{FullMethod: "/test/caller-deadline"},
+		func(ctx context.Context, _ any) (any, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) < time.Hour-time.Second {
+				return nil, status.Error(codes.Internal, "caller deadline was replaced")
+			}
+			return nil, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("interceptor returned error: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("deadline check took unexpectedly long")
+	}
+}
 
 // TestDriverRunStartsAndStops verifies that the driver binds its Unix socket
 // and shuts down cleanly when its context is canceled.
