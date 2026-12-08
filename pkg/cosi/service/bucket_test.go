@@ -132,6 +132,23 @@ func TestGetBucket(t *testing.T) {
 	wantCode(t, err, codes.NotFound)
 }
 
+func TestGetAndDeleteBucketAllowUnknownParameters(t *testing.T) {
+	f := newFixture()
+	parameters := testAccessParameters()
+	parameters["quota"] = "100Gi"
+
+	if _, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+		BucketId: testBucket, Parameters: parameters,
+	}); err != nil {
+		t.Fatalf("GetBucket rejected an unknown forward-compatible parameter: %v", err)
+	}
+	if _, err := f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
+		BucketId: testBucket, Parameters: parameters,
+	}); err != nil {
+		t.Fatalf("DeleteBucket rejected an unknown forward-compatible parameter: %v", err)
+	}
+}
+
 // TestDeleteBucket verifies safe, repeatable deletion and protects non-empty or
 // unowned buckets.
 func TestDeleteBucket(t *testing.T) {

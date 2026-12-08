@@ -420,7 +420,9 @@ func TestRevoke(t *testing.T) {
 	}
 	f.be.calls = nil
 
-	if _, err := f.srv.DriverRevokeBucketAccess(context.Background(), revokeRequest()); err != nil {
+	revoke := revokeRequest()
+	revoke.Parameters["quota"] = "100Gi"
+	if _, err := f.srv.DriverRevokeBucketAccess(context.Background(), revoke); err != nil {
 		t.Fatal(err)
 	}
 	// The user goes last.

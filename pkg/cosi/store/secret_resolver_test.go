@@ -18,10 +18,15 @@ package store
 
 import (
 	"context"
+	"strings"
+	"testing"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
-	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
@@ -85,6 +90,70 @@ func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *te
 		if cfg.AccessKey != want {
 			t.Errorf("resolve %q returned access key %q, want %q", ref, cfg.AccessKey, want)
 		}
+	}
+}
+
+func TestServiceSecretNameDisambiguatesNamespaceNameCollisions(t *testing.T) {
+	first, err := serviceSecretName("team", "x-prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := serviceSecretName("team-x", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("ObjectStore references resolved to the same Secret name: %q", first)
+	}
+}
+
+func TestServiceSecretResolverPrefersCollisionSafeName(t *testing.T) {
+	objectStoreNamespace, objectStoreName := "team", "x-prod"
+	collisionSafeName, err := serviceSecretName(objectStoreNamespace, objectStoreName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyName := legacyServiceSecretName(objectStoreNamespace, objectStoreName)
+	client := fake.NewSimpleClientset(
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: legacyName, Namespace: cositypes.DefaultNamespace},
+			Data: map[string][]byte{
+				cositypes.ServiceKeyAccessKey:   []byte("legacy"),
+				cositypes.ServiceKeySecretKey:   []byte("legacy-secret"),
+				cositypes.ServiceKeyIAMEndpoint: []byte("https://iam.legacy.example"),
+				cositypes.ServiceKeyS3Endpoint:  []byte("https://s3.legacy.example"),
+			},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: collisionSafeName, Namespace: cositypes.DefaultNamespace},
+			Data: map[string][]byte{
+				cositypes.ServiceKeyAccessKey:   []byte("canonical"),
+				cositypes.ServiceKeySecretKey:   []byte("canonical-secret"),
+				cositypes.ServiceKeyIAMEndpoint: []byte("https://iam.canonical.example"),
+				cositypes.ServiceKeyS3Endpoint:  []byte("https://s3.canonical.example"),
+			},
+		},
+	)
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+
+	cfg, err := resolver.Resolve(context.Background(), map[string]string{
+		cositypes.ParameterObjectStore: objectStoreNamespace + "/" + objectStoreName,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AccessKey != "canonical" {
+		t.Fatalf("resolver used the legacy Secret despite the canonical Secret being present: %q", cfg.AccessKey)
+	}
+}
+
+func TestServiceSecretNameRejectsOversizedName(t *testing.T) {
+	_, err := serviceSecretName("team", strings.Repeat("a", 54))
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("oversized service Secret name code = %v, want %v: %v", status.Code(err), codes.InvalidArgument, err)
+	}
+	if !strings.Contains(err.Error(), "longer than 63 characters") {
+		t.Fatalf("oversized service Secret error = %v, want a clear length error", err)
 	}
 }
 
