@@ -66,6 +66,30 @@ func TestValidateObjectStoreRef(t *testing.T) {
 	}
 }
 
+func TestValidateExistingBucketParametersAllowsUnknownParameters(t *testing.T) {
+	parameters := map[string]string{
+		"objectStore": "team-a/store-a",
+		"quota":       "100Gi",
+	}
+	if err := validateExistingBucketParameters(parameters); err != nil {
+		t.Fatalf("existing-resource parameters rejected a forward-compatible parameter: %v", err)
+	}
+}
+
+func TestValidateExistingBucketParametersStillRequiresObjectStore(t *testing.T) {
+	for name, parameters := range map[string]map[string]string{
+		"missing": {"quota": "100Gi"},
+		"invalid": {"objectStore": "team_a/store-a", "quota": "100Gi"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if status.Code(validateExistingBucketParameters(parameters)) != codes.InvalidArgument {
+				t.Fatalf("parameters = %v, code = %v, want %v", parameters,
+					status.Code(validateExistingBucketParameters(parameters)), codes.InvalidArgument)
+			}
+		})
+	}
+}
+
 // TestFailMapsBackendErrors verifies that backend failures are translated to
 // stable COSI status codes while preserving errors that are already statuses.
 func TestFailMapsBackendErrors(t *testing.T) {

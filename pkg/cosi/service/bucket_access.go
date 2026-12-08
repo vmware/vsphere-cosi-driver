@@ -273,7 +273,7 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	if req.GetAuthenticationType().GetType() != cosi.AuthenticationType_KEY {
 		return nil, invalid("authentication type %q is not supported, use Key", req.GetAuthenticationType().GetType())
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	// Validate the recorded bucket IDs, but do not re-authorize them. A policy may
