@@ -29,10 +29,15 @@ import (
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
 )
 
-type denyingBucketAuthorizer struct{}
+type denyingBucketAuthorizer struct {
+	message string
+}
 
-func (denyingBucketAuthorizer) Authorize(context.Context, string, map[string]string) error {
-	return status.Error(codes.PermissionDenied, "bucket authorization denied")
+func (a denyingBucketAuthorizer) Authorize(context.Context, string, map[string]string) error {
+	if a.message == "" {
+		a.message = "bucket authorization denied"
+	}
+	return status.Error(codes.PermissionDenied, a.message)
 }
 
 // TestGenerateBucketID verifies phase-one validation and confirms that ID generation
@@ -160,4 +165,35 @@ func TestDeleteBucket(t *testing.T) {
 		BucketId: "legacy-data", Parameters: testAccessParameters(),
 	})
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+// TestDeleteBucketDoesNotRequireBucketAuthorization verifies that cleanup still
+// completes when the namespace ObjectStoreAccessPolicy is missing or no longer
+// permits the ObjectStore. This is required because policy teardown can race
+// with the COSI Bucket finalizer.
+func TestDeleteBucketDoesNotRequireBucketAuthorization(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		message string
+	}{
+		{name: "missing ObjectStoreAccessPolicy", message: "ObjectStoreAccessPolicy is missing"},
+		{name: "narrowed ObjectStoreAccessPolicy", message: "ObjectStore is not allowed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture()
+			f.srv.authorizer = denyingBucketAuthorizer{message: test.message}
+
+			if _, err := f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
+				BucketId: testBucket, Parameters: testAccessParameters(),
+			}); err != nil {
+				t.Fatalf("delete must not depend on ObjectStoreAccessPolicy: %v", err)
+			}
+			if f.be.buckets[testBucket] {
+				t.Fatal("bucket still exists after successful cleanup")
+			}
+			if got := f.be.count("DeleteBucket"); got != 1 {
+				t.Fatalf("DeleteBucket calls = %d, want 1", got)
+			}
+		})
+	}
 }
