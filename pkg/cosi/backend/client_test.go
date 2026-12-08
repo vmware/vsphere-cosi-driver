@@ -124,6 +124,30 @@ func TestBucketExistsAcceptsHTTPNotFoundWithoutErrorCode(t *testing.T) {
 	}
 }
 
+func TestGetUserPolicyDecodesDocument(t *testing.T) {
+	be, closeServer := newTestBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if got := r.FormValue("Action"); got != "GetUserPolicy" {
+			http.Error(w, "unexpected action "+got, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = io.WriteString(w, `<GetUserPolicyResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><GetUserPolicyResult><PolicyDocument>%7B%22Statement%22%3A%5B%5D%7D</PolicyDocument></GetUserPolicyResult></GetUserPolicyResponse>`)
+	}))
+	defer closeServer()
+
+	document, err := be.GetUserPolicy(context.Background(), "ba-user", "policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if document != `{"Statement":[]}` {
+		t.Fatalf("document = %q, want decoded JSON", document)
+	}
+}
+
 func TestBareHTTP404IsNotSuccessForDeleteOperations(t *testing.T) {
 	tests := []struct {
 		name string
