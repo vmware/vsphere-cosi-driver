@@ -18,6 +18,7 @@ package policy
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -37,8 +38,10 @@ func decode(t *testing.T, raw string) document {
 func allowed(doc document) map[string]bool {
 	out := map[string]bool{}
 	for _, st := range doc.Statement {
-		for _, action := range st.Action {
-			out[action+" "+st.Resource] = true
+		for _, resource := range st.Resource {
+			for _, action := range st.Action {
+				out[action+" "+resource] = true
+			}
 		}
 	}
 	return out
@@ -73,9 +76,11 @@ func TestBuildDesignExample(t *testing.T) {
 	}
 	got := allowed(decode(t, raw))
 	want := []string{
-		"s3:GetObject arn:aws:s3:::bc-1/*",
-		"s3:PutObject arn:aws:s3:::bc-1/*",
+		"s3:AbortMultipartUpload arn:aws:s3:::bc-1/*",
 		"s3:DeleteObject arn:aws:s3:::bc-1/*",
+		"s3:GetObject arn:aws:s3:::bc-1/*",
+		"s3:ListMultipartUploadParts arn:aws:s3:::bc-1/*",
+		"s3:PutObject arn:aws:s3:::bc-1/*",
 		"s3:ListBucket arn:aws:s3:::bc-1",
 		"s3:GetObjectTagging arn:aws:s3:::bc-1/*",
 		"s3:PutObjectTagging arn:aws:s3:::bc-1/*",
@@ -102,6 +107,8 @@ func TestBuildWriteOnlyCannotList(t *testing.T) {
 		t.Errorf("write-only access must not read or list: %v", got)
 	}
 	for _, permission := range []string{
+		"s3:AbortMultipartUpload arn:aws:s3:::bc-1/*",
+		"s3:ListMultipartUploadParts arn:aws:s3:::bc-1/*",
 		"s3:PutObject arn:aws:s3:::bc-1/*",
 	} {
 		if !got[permission] {
@@ -177,11 +184,91 @@ func TestBuildNeverGrantsDangerousActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, banned := range []string{"iam:", "PutBucketPolicy", "Acl", "ListAllMyBuckets", "Multipart", "ObjectVersion", "Location", `"*"`} {
+	for _, banned := range []string{"iam:", "PutBucketPolicy", "Acl", "ListAllMyBuckets", "ListBucketMultipartUploads", "ObjectVersion", "Location", `"*"`} {
 		if strings.Contains(raw, banned) {
 			t.Errorf("policy must not contain %q: %s", banned, raw)
 		}
 	}
+}
+
+func TestBuildMergesEquivalentStatementsAndPreservesPermissions(t *testing.T) {
+	for _, bucketCount := range []int{1, 16, 64, 128} {
+		t.Run(fmt.Sprintf("%d-buckets", bucketCount), func(t *testing.T) {
+			accesses := make([]BucketAccess, bucketCount)
+			want := make(map[string]bool)
+			for i := range accesses {
+				bucket := fmt.Sprintf("bc-%03d", i)
+				accesses[i] = BucketAccess{
+					Bucket:         bucket,
+					ObjectData:     ReadWrite,
+					ObjectMetadata: ReadWrite,
+					BucketMetadata: ReadWrite,
+				}
+				resource := "arn:aws:s3:::" + bucket
+				objectResource := resource + "/*"
+				for _, action := range []string{
+					"s3:AbortMultipartUpload",
+					"s3:DeleteObject",
+					"s3:GetObject",
+					"s3:ListMultipartUploadParts",
+					"s3:PutObject",
+				} {
+					want[action+" "+objectResource] = true
+				}
+				want["s3:ListBucket "+resource] = true
+				for _, action := range []string{
+					"s3:DeleteObjectTagging",
+					"s3:GetObjectTagging",
+					"s3:PutObjectTagging",
+				} {
+					want[action+" "+objectResource] = true
+				}
+				for _, action := range []string{
+					"s3:DeleteBucketTagging",
+					"s3:GetBucketTagging",
+					"s3:PutBucketTagging",
+				} {
+					want[action+" "+resource] = true
+				}
+			}
+
+			raw, err := Build(accesses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := decode(t, raw)
+			if got, wantStatements := len(doc.Statement), 4; got != wantStatements {
+				t.Fatalf("got %d statements for %d equivalent buckets, want %d: %s", got, bucketCount, wantStatements, raw)
+			}
+			if got := allowed(doc); !mapsEqual(got, want) {
+				t.Fatalf("permissions changed while merging statements:\ngot:  %v\nwant: %v", got, want)
+			}
+
+			reversed := append([]BucketAccess(nil), accesses...)
+			for left, right := 0, len(reversed)-1; left < right; left, right = left+1, right-1 {
+				reversed[left], reversed[right] = reversed[right], reversed[left]
+			}
+			reversedRaw, err := Build(reversed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw != reversedRaw {
+				t.Fatalf("policy is not deterministic for input order:\nforward: %s\nreverse: %s", raw, reversedRaw)
+			}
+		})
+	}
+}
+
+func mapsEqual(left, right map[string]bool) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for key, value := range right {
+		if left[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 func TestBuildSeveralBuckets(t *testing.T) {
