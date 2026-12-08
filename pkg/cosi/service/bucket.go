@@ -137,11 +137,10 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
-	// Delete is destructive, so it remains restricted to a COSI Bucket even
-	// though DriverGetBucket supports arbitrary pre-existing bucket names.
-	if err := s.authorizeBucket(ctx, bucket, req.GetParameters()); err != nil {
-		return nil, err
-	}
+	// Do not re-authorize cleanup through the namespace's ObjectStoreAccessPolicy.
+	// The policy may already have been removed or narrowed while a Bucket finalizer
+	// is still waiting for this operation. validateManagedBucket continues to
+	// protect static bucket IDs outside the driver's managed bc- namespace.
 
 	unlock := s.locks.lock("bucket/" + bucket)
 	defer unlock()
