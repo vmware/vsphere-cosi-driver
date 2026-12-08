@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
@@ -36,6 +37,27 @@ type vsphereCOSIDriver struct {
 	provisioner cosi.ProvisionerServer
 }
 
+const (
+	defaultRPCDeadline = 120 * time.Second
+	shutdownTimeout    = 30 * time.Second
+)
+
+func withRPCDeadline(timeout time.Duration) grpc.UnaryServerInterceptor {
+	return func(
+		ctx context.Context,
+		request any,
+		info *grpc.UnaryServerInfo,
+		handler grpc.UnaryHandler,
+	) (any, error) {
+		if _, hasDeadline := ctx.Deadline(); hasDeadline {
+			return handler(ctx, request)
+		}
+		deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return handler(deadlineCtx, request)
+	}
+}
+
 func NewDriver(log *zap.SugaredLogger, provisioner cosi.ProvisionerServer) Driver {
 	return &vsphereCOSIDriver{log: log, provisioner: provisioner}
 }
@@ -46,7 +68,7 @@ func (driver *vsphereCOSIDriver) Run(ctx context.Context, endpoint string) error
 		return err
 	}
 
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.UnaryInterceptor(withRPCDeadline(defaultRPCDeadline)))
 	cosi.RegisterIdentityServer(server, &IdentityServer{})
 	cosi.RegisterProvisionerServer(server, driver.provisioner)
 
@@ -56,7 +78,7 @@ func (driver *vsphereCOSIDriver) Run(ctx context.Context, endpoint string) error
 		defer close(done)
 		<-ctx.Done()
 		driver.log.Infow("shutting down", "reason", "context canceled")
-		server.GracefulStop()
+		gracefulStop(server, shutdownTimeout)
 	}()
 
 	driver.log.Infow("serving COSI driver", "name", cositypes.Name, "endpoint", endpoint)
@@ -65,4 +87,20 @@ func (driver *vsphereCOSIDriver) Run(ctx context.Context, endpoint string) error
 	}
 	<-done
 	return nil
+}
+
+func gracefulStop(server *grpc.Server, timeout time.Duration) {
+	stopped := make(chan struct{})
+	go func() {
+		server.GracefulStop()
+		close(stopped)
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-stopped:
+	case <-timer.C:
+		server.Stop()
+	}
 }

@@ -72,6 +72,7 @@ func newProvisioner(ctx context.Context, log *zap.SugaredLogger) (cosi.Provision
 	if err != nil {
 		return nil, fmt.Errorf("unable to load the in-cluster config: %w", err)
 	}
+	configureKubernetesClient(restConfig)
 	client, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create the Kubernetes client: %w", err)
@@ -92,6 +93,16 @@ func newProvisioner(ctx context.Context, log *zap.SugaredLogger) (cosi.Provision
 		store.NewSecretCredentialStore(secrets),
 		service.WithBucketClaimAuthorizer(service.NewBucketClaimAuthorizer(dynamicClient)),
 	), nil
+}
+
+const (
+	kubernetesClientQPS   = 50
+	kubernetesClientBurst = 100
+)
+
+func configureKubernetesClient(config *rest.Config) {
+	config.QPS = kubernetesClientQPS
+	config.Burst = kubernetesClientBurst
 }
 
 func newLogger() (*zap.SugaredLogger, error) {
