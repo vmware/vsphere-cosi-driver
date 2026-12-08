@@ -71,3 +71,16 @@ def test_sidecar_exposes_local_health_and_metrics_endpoints():
     assert security["allowPrivilegeEscalation"] is False
     assert security["capabilities"]["drop"] == ["ALL"]
     assert security["seccompProfile"] == {"type": "RuntimeDefault"}
+
+
+def test_driver_manifest_passes_kubernetes_client_limits_as_flags():
+    deploy = _supervisor_deployment()
+    driver = next(
+        container
+        for container in deploy["spec"]["template"]["spec"]["containers"]
+        if container["name"] == "vsphere-cosi-driver"
+    )
+    assert driver["args"] == [
+        "--kubernetes-client-qps=50",
+        "--kubernetes-client-burst=100",
+    ]
