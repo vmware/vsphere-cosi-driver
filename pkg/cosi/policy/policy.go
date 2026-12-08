@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 )
@@ -73,59 +75,128 @@ type document struct {
 }
 
 type statement struct {
-	Sid      string   `json:"Sid"`
-	Effect   string   `json:"Effect"`
-	Action   []string `json:"Action"`
-	Resource string   `json:"Resource"`
+	Sid      string    `json:"Sid"`
+	Effect   string    `json:"Effect"`
+	Action   []string  `json:"Action"`
+	Resource resources `json:"Resource"`
 }
 
-// Build returns the inline policy for the given buckets. Each category of each
-// bucket gets its own statement. The first-release profile supports ordinary
-// reads/writes, bucket listing for read access, and tag metadata. Never granted:
-// bucket policy, ACL, IAM, global bucket listing, multipart, versioning, and
-// location actions until VBOSS policy acceptance is verified for them.
+// resources keeps the compact AWS policy representation for a single resource
+// while allowing equivalent statements to share a resource array.
+type resources []string
+
+func (r resources) MarshalJSON() ([]byte, error) {
+	switch len(r) {
+	case 0:
+		return []byte("null"), nil
+	case 1:
+		return json.Marshal(r[0])
+	default:
+		return json.Marshal([]string(r))
+	}
+}
+
+func (r *resources) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		*r = resources{single}
+		return nil
+	}
+
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*r = resources(many)
+	return nil
+}
+
+// Build returns the inline policy for the given buckets. Equivalent action sets
+// for the same resource scope are merged into one statement, which keeps the
+// policy size bounded by the access profiles instead of the number of buckets.
+// The profile supports ordinary reads/writes, bucket listing for read access,
+// object multipart lifecycle operations for writers, and tag metadata. Never
+// granted: bucket policy, ACL, IAM, global bucket listing, versioning, and
+// location actions. The v1alpha2 access-mode contract does not require
+// GetBucketLocation.
 func Build(accesses []BucketAccess) (string, error) {
 	if len(accesses) == 0 {
 		return "", errors.New("at least one bucket is required")
 	}
 
-	doc := document{Version: "2012-10-17"}
-	for i, access := range accesses {
+	type statementGroup struct {
+		sidPrefix string
+		actions   []string
+		resources map[string]struct{}
+	}
+	groups := make(map[string]*statementGroup)
+	add := func(sidPrefix, scope, resource string, actions []string) {
+		if len(actions) == 0 {
+			return
+		}
+		key := strings.Join([]string{sidPrefix, scope, strings.Join(actions, "\x00")}, "\x00")
+		group, found := groups[key]
+		if !found {
+			group = &statementGroup{
+				sidPrefix: sidPrefix,
+				actions:   append([]string(nil), actions...),
+				resources: make(map[string]struct{}),
+			}
+			groups[key] = group
+		}
+		group.resources[resource] = struct{}{}
+	}
+
+	for _, access := range accesses {
 		bucket := "arn:aws:s3:::" + access.Bucket
 		objects := bucket + "/*"
-
-		add := func(sid, resource string, actions []string) {
-			if len(actions) == 0 {
-				return
-			}
-			doc.Statement = append(doc.Statement, statement{
-				Sid:      fmt.Sprintf("%s%d", sid, i),
-				Effect:   "Allow",
-				Action:   actions,
-				Resource: resource,
-			})
-		}
 
 		objectData, err := objectDataActions(access.ObjectData)
 		if err != nil {
 			return "", fmt.Errorf("bucket %q object data: %w", access.Bucket, err)
 		}
-		add("ObjectData", objects, objectData)
+		add("ObjectData", "object", objects, objectData)
 		if access.NeedsBucketListing() {
-			add("ObjectDataBucketRead", bucket, []string{"s3:ListBucket"})
+			add("ObjectDataBucketRead", "bucket", bucket, []string{"s3:ListBucket"})
 		}
 
 		objectMetadata, err := objectMetadataActions(access.ObjectMetadata)
 		if err != nil {
 			return "", fmt.Errorf("bucket %q object metadata: %w", access.Bucket, err)
 		}
-		add("ObjectMetadata", objects, objectMetadata)
+		add("ObjectMetadata", "object", objects, objectMetadata)
 
 		bucketMetadata, err := bucketMetadataActions(access.BucketMetadata)
 		if err != nil {
 			return "", fmt.Errorf("bucket %q bucket metadata: %w", access.Bucket, err)
 		}
-		add("BucketMetadata", bucket, bucketMetadata)
+		add("BucketMetadata", "bucket", bucket, bucketMetadata)
+	}
+
+	keys := make([]string, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	doc := document{Version: "2012-10-17", Statement: make([]statement, 0, len(keys))}
+	sidNumbers := make(map[string]int)
+	for _, key := range keys {
+		group := groups[key]
+		resourceList := make([]string, 0, len(group.resources))
+		for resource := range group.resources {
+			resourceList = append(resourceList, resource)
+		}
+		sort.Strings(resourceList)
+
+		sidNumber := sidNumbers[group.sidPrefix]
+		sidNumbers[group.sidPrefix]++
+		doc.Statement = append(doc.Statement, statement{
+			Sid:      fmt.Sprintf("%s%d", group.sidPrefix, sidNumber),
+			Effect:   "Allow",
+			Action:   group.actions,
+			Resource: resources(resourceList),
+		})
 	}
 
 	out, err := json.Marshal(doc)
@@ -142,9 +213,19 @@ func objectDataActions(mode Mode) ([]string, error) {
 	case ReadOnly:
 		return []string{"s3:GetObject"}, nil
 	case WriteOnly:
-		return []string{"s3:PutObject"}, nil
+		return []string{
+			"s3:AbortMultipartUpload",
+			"s3:ListMultipartUploadParts",
+			"s3:PutObject",
+		}, nil
 	case ReadWrite:
-		return []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject"}, nil
+		return []string{
+			"s3:AbortMultipartUpload",
+			"s3:DeleteObject",
+			"s3:GetObject",
+			"s3:ListMultipartUploadParts",
+			"s3:PutObject",
+		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported access mode %d", mode)
 	}
