@@ -18,7 +18,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -66,7 +68,7 @@ func (s *ProvisionerServer) ensureCredential(
 			if err != nil && !errors.Is(err, backend.ErrNotFound) {
 				return nil, fail(err)
 			}
-			if err != nil || existing != document {
+			if err != nil || !samePolicy(existing, document) {
 				if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
 					return nil, fail(err)
 				}
@@ -324,4 +326,14 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	}
 	s.log.Infow("revoked bucket access", "user", user)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil
+}
+
+// samePolicy compares two policy documents by content, so whitespace or key-order
+// differences in what the object store returns do not cause needless rewrites.
+func samePolicy(a, b string) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return a == b
+	}
+	return reflect.DeepEqual(x, y)
 }

@@ -161,7 +161,6 @@ func TestBuildHonorsEachCategoryMode(t *testing.T) {
 		"s3:PutObjectTagging arn:aws:s3:::bc-1/*",
 		"s3:GetBucketTagging arn:aws:s3:::bc-1",
 		"s3:PutBucketTagging arn:aws:s3:::bc-1",
-		"s3:DeleteBucketTagging arn:aws:s3:::bc-1",
 	} {
 		if !got[permission] {
 			t.Errorf("missing permission %q: %v", permission, got)
@@ -224,7 +223,6 @@ func TestBuildMergesEquivalentStatementsAndPreservesPermissions(t *testing.T) {
 					want[action+" "+objectResource] = true
 				}
 				for _, action := range []string{
-					"s3:DeleteBucketTagging",
 					"s3:GetBucketTagging",
 					"s3:PutBucketTagging",
 				} {

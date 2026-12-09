@@ -108,7 +108,10 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	if err != nil {
 		return nil, err
 	}
-	backend := backendInterface.(*awsBackend)
+	backend, ok := backendInterface.(*awsBackend)
+	if !ok {
+		return backendInterface, nil
+	}
 
 	p.mu.Lock()
 	// Another request may have populated the cache while this backend was being

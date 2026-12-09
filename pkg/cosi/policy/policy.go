@@ -262,7 +262,6 @@ func bucketMetadataActions(mode Mode) ([]string, error) {
 		return []string{
 			"s3:GetBucketTagging",
 			"s3:PutBucketTagging",
-			"s3:DeleteBucketTagging",
 		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported access mode %d", mode)
