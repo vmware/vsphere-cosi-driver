@@ -74,8 +74,8 @@ func (r *ServiceSecretResolver) Resolve(ctx context.Context, parameters map[stri
 	if apierrors.IsNotFound(err) && legacyName != name {
 		// Keep existing installations working while the operator moves to the
 		// collision-safe name. The new Secret wins when both exist. Legacy names
-		// are ambiguous (a-b/c and a/b-c), so a legacy Secret that names a different
-		// ObjectStore in its annotation is ignored.
+		// are ambiguous (a-b/c and a/b-c), so a legacy Secret is used only when its
+		// object-store annotation names this ObjectStore.
 		legacy, legacyErr := r.secrets.Get(ctx, legacyName, metav1.GetOptions{})
 		switch {
 		case legacyErr == nil && legacyBelongsTo(legacy, objectStoreNamespace, objectStoreName):
@@ -161,9 +161,9 @@ func legacyServiceSecretName(objectStoreNamespace, objectStoreName string) strin
 	return cositypes.ServiceSecretPrefix + "-" + objectStoreNamespace + "-" + objectStoreName
 }
 
-// legacyBelongsTo rejects a legacy-named Secret that declares a different
-// ObjectStore. A Secret without the annotation is accepted for migration.
+// legacyBelongsTo accepts a legacy-named Secret only when its annotation names
+// this ObjectStore. Legacy names are ambiguous, so an unannotated Secret is never
+// used.
 func legacyBelongsTo(secret *corev1.Secret, namespace, name string) bool {
-	owner, ok := secret.Annotations[cositypes.AnnotationObjectStore]
-	return !ok || owner == namespace+"/"+name
+	return secret.Annotations[cositypes.AnnotationObjectStore] == namespace+"/"+name
 }

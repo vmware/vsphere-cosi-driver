@@ -41,7 +41,8 @@ func newSecrets(objects ...*corev1.Secret) SecretClient {
 
 func serviceSecret(data map[string]string) *corev1.Secret {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: cositypes.ServiceSecretPrefix + "-team-a-store-a",
+		Name:        cositypes.ServiceSecretPrefix + "-team-a-store-a",
+		Annotations: map[string]string{cositypes.AnnotationObjectStore: "team-a/store-a"},
 	}}
 	secret.Data = map[string][]byte{}
 	for key, value := range data {
