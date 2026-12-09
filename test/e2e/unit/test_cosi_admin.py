@@ -28,6 +28,35 @@ class FakeResponse:
         return self._body
 
 
+IAM_KEY_XML = (
+    "<CreateAccessKeyResponse><CreateAccessKeyResult><AccessKey>"
+    "<AccessKeyId>SVCKEY</AccessKeyId><SecretAccessKey>SVCSECRET</SecretAccessKey>"
+    "</AccessKey></CreateAccessKeyResult></CreateAccessKeyResponse>"
+)
+
+
+class FakeIam:
+    """Records IAM calls made with the account root key and answers like IAM."""
+
+    def __init__(self, fail_on=None):
+        self.calls = []
+        self.fail_on = fail_on
+
+    def __call__(self, endpoint, action, params, access_key, secret_key):
+        self.calls.append((action, dict(params), access_key))
+        if action == self.fail_on:
+            raise cosi_admin.AdminApiError("POST", "/", 400, "boom")
+        if action == "CreateAccessKey":
+            return 200, IAM_KEY_XML
+        if action == "ListAccessKeys":
+            return 200, "<AccessKeyMetadata><AccessKeyId>SVCKEY</AccessKeyId></AccessKeyMetadata>"
+        return 200, "<ok/>"
+
+
+def no_sleep(_seconds):
+    pass
+
+
 def args_for_create():
     return SimpleNamespace(
         endpoint="http://metadata.example:8080",
@@ -134,12 +163,17 @@ def test_create_returns_credentials_and_uses_put_response():
             raise cosi_admin.AdminApiError(method, path, 404, "missing")
         return 200, json.dumps({"keys": [{"access_key": "AKIA1", "secret_key": "secret1"}]})
 
-    assert cosi_admin.create(args_for_create(), request_fn=request) == {
+    iam = FakeIam()
+    assert cosi_admin.create(args_for_create(), request_fn=request, iam_fn=iam, sleep=no_sleep) == {
         "user_id": "account-asvc-cosi-smoke-os-1",
-        "access_key": "AKIA1",
-        "secret_key": "secret1",
+        "service_user": "svc-cosi",
+        "access_key": "SVCKEY",
+        "secret_key": "SVCSECRET",
     }
     assert calls[-1][0:2] == ("PUT", "/admin/user")
+    # The service user is created with the root key; the root key is not handed over.
+    assert [action for action, _, _ in iam.calls] == ["CreateUser", "PutUserPolicy", "CreateAccessKey"]
+    assert {key for _, _, key in iam.calls} == {"AKIA1"}
 
 
 def test_create_uses_resolved_account_id():
@@ -159,7 +193,7 @@ def test_create_uses_resolved_account_id():
             raise cosi_admin.AdminApiError(method, path, 404, "missing")
         return 200, '{"keys":[{"access_key":"AKIA1","secret_key":"secret1"}]}'
 
-    result = cosi_admin.create(args, request_fn=request)
+    result = cosi_admin.create(args, request_fn=request, iam_fn=FakeIam(), sleep=no_sleep)
 
     assert result["user_id"] == "account-asvc-cosi-smoke-os-1"
     assert calls[0] == ("GET", "/admin/account", {"id": "account-a"})
@@ -301,3 +335,73 @@ def test_delete_ignores_not_found_and_reports_other_errors():
             SimpleNamespace(endpoint="http://metadata.example", user_id="account-auser"),
             request_fn=forbidden,
         )
+
+
+def test_service_policy_is_scoped_and_includes_get_user_policy():
+    policy = json.loads(cosi_admin.service_policy("acct-1"))
+    iam, s3 = policy["Statement"]
+    assert iam["Resource"] == "arn:aws:iam::acct-1:user/ba-*"
+    assert set(iam["Action"]) == {
+        "iam:CreateUser", "iam:DeleteUser", "iam:PutUserPolicy", "iam:DeleteUserPolicy",
+        "iam:GetUserPolicy", "iam:ListAccessKeys", "iam:CreateAccessKey", "iam:DeleteAccessKey",
+    }
+    assert s3["Resource"] == "arn:aws:s3:::bc-*"
+    assert set(s3["Action"]) == {"s3:CreateBucket", "s3:DeleteBucket", "s3:ListBucket"}
+    assert all(st["Effect"] == "Allow" for st in policy["Statement"])
+
+
+def test_create_service_user_attaches_the_policy_and_returns_its_key():
+    iam = FakeIam()
+    key = cosi_admin.create_service_user(
+        "http://iam", "acct-1", "svc-cosi",
+        {"access_key": "ROOT", "secret_key": "ROOTSECRET"}, iam_fn=iam, sleep=no_sleep,
+    )
+    assert key == {"access_key": "SVCKEY", "secret_key": "SVCSECRET"}
+    put = [params for action, params, _ in iam.calls if action == "PutUserPolicy"][0]
+    assert put["UserName"] == "svc-cosi" and put["PolicyName"] == "cosi-service"
+    assert put["PolicyDocument"] == cosi_admin.service_policy("acct-1")
+
+
+def test_create_service_user_cleans_up_when_policy_fails():
+    iam = FakeIam(fail_on="PutUserPolicy")
+    with pytest.raises(cosi_admin.AdminApiError):
+        cosi_admin.create_service_user(
+            "http://iam", "acct-1", "svc-cosi",
+            {"access_key": "ROOT", "secret_key": "S"}, iam_fn=iam, sleep=no_sleep,
+        )
+    assert [a for a, _, _ in iam.calls][-1] == "DeleteUser"
+
+
+def test_iam_calls_retry_while_a_new_key_propagates():
+    attempts = []
+
+    def flaky(endpoint, action, params, access_key, secret_key):
+        attempts.append(action)
+        if len(attempts) < 3:
+            raise cosi_admin.AdminApiError("POST", "/", 403, "InvalidAccessKeyId")
+        return 200, "<ok/>"
+
+    cosi_admin._iam_with_retry(flaky, "http://iam", "CreateUser", {}, {"access_key": "a", "secret_key": "b"}, no_sleep)
+    assert len(attempts) == 3
+
+
+def test_delete_removes_service_user_with_a_fresh_root_key_then_the_root_user():
+    calls = []
+
+    def request(method, endpoint, path, params):
+        calls.append((method, path, dict(params)))
+        if method == "POST":
+            return 200, '{"keys":[{"access_key":"OLD","secret_key":"x"},{"access_key":"NEWROOT","secret_key":"y"}]}'
+        return 204, ""
+
+    iam = FakeIam()
+    cosi_admin.delete(
+        SimpleNamespace(endpoint="http://e", user_id="acct-1root", service_user="svc-cosi"),
+        request_fn=request, iam_fn=iam, sleep=no_sleep,
+    )
+    assert calls[0] == ("POST", "/admin/user", {"uid": "acct-1root", "generate-key": "true"})
+    assert [a for a, _, _ in iam.calls] == [
+        "ListAccessKeys", "DeleteAccessKey", "DeleteUserPolicy", "DeleteUser",
+    ]
+    assert {key for _, _, key in iam.calls} == {"NEWROOT"}
+    assert calls[-1][0:2] == ("DELETE", "/admin/user")
