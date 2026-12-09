@@ -631,3 +631,15 @@ func TestKeyedMutexCanceledWaiterDoesNotBlockFutureAcquisition(t *testing.T) {
 		t.Errorf("locks must be cleaned up, %d left", len(k.locks))
 	}
 }
+
+func TestSamePolicyIgnoresOrderAndResourceShape(t *testing.T) {
+	a := `{"Version":"2012-10-17","Statement":[{"Sid":"S0","Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::b/*"}]}`
+	b := `{"Statement":[{"Resource":["arn:aws:s3:::b/*"],"Effect":"Allow","Sid":"S0","Action":["s3:PutObject","s3:GetObject"]}],"Version":"2012-10-17"}`
+	if !samePolicy(a, b) {
+		t.Error("equivalent documents must compare equal")
+	}
+	c := `{"Version":"2012-10-17","Statement":[{"Sid":"S0","Effect":"Allow","Action":["s3:GetObject"],"Resource":"arn:aws:s3:::b/*"}]}`
+	if samePolicy(a, c) {
+		t.Error("different actions must compare different")
+	}
+}

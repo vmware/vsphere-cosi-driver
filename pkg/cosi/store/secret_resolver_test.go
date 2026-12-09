@@ -18,6 +18,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -163,5 +164,45 @@ func TestServiceSecretResolverRejectsInvalidReference(t *testing.T) {
 		cositypes.ParameterObjectStore: "store-a",
 	}); err == nil {
 		t.Fatal("expected invalid ObjectStore reference")
+	}
+}
+
+func legacySecret(name string, annotations map[string]string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cositypes.DefaultNamespace, Annotations: annotations},
+		Data: map[string][]byte{
+			cositypes.ServiceKeyAccessKey:   []byte("A"),
+			cositypes.ServiceKeySecretKey:   []byte("S"),
+			cositypes.ServiceKeyIAMEndpoint: []byte("https://iam.example"),
+			cositypes.ServiceKeyS3Endpoint:  []byte("https://s3.example"),
+		},
+	}
+}
+
+func TestServiceSecretResolverIgnoresLegacySecretOfAnotherObjectStore(t *testing.T) {
+	// svc-cosi-a-b-c is the legacy name for both a-b/c and a/b-c.
+	client := fake.NewSimpleClientset(legacySecret("svc-cosi-a-b-c",
+		map[string]string{cositypes.AnnotationObjectStore: "a-b/c"}))
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+
+	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: "a/b-c"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound for the other store's Secret, got %v", err)
+	}
+	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: "a-b/c"}); err != nil {
+		t.Fatalf("owner must still resolve: %v", err)
+	}
+}
+
+func TestServiceSecretResolverFallsBackToLegacyWhenHashedNameIsTooLong(t *testing.T) {
+	ns, name := strings.Repeat("n", 24), strings.Repeat("s", 24) // legacy 58 chars, hashed 71
+	legacy := cositypes.ServiceSecretPrefix + "-" + ns + "-" + name
+	if len(legacy) > 63 {
+		t.Fatalf("test setup: legacy name is %d characters", len(legacy))
+	}
+	client := fake.NewSimpleClientset(legacySecret(legacy, nil))
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+
+	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: ns + "/" + name}); err != nil {
+		t.Fatalf("existing legacy Secret must keep working: %v", err)
 	}
 }

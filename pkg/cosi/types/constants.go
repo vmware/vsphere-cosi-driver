@@ -56,8 +56,11 @@ const (
 
 	DefaultNamespace    = "vmware-system-cosi"
 	ServiceSecretPrefix = "svc-cosi"
-	DefaultRegion       = "us-east-1"
-	DefaultProbeTimeout = 30 * time.Second
+	// AnnotationObjectStore, when set on a service Secret, names the ObjectStore
+	// (namespace/name) the credential belongs to.
+	AnnotationObjectStore = "cosi.vmware.com/object-store"
+	DefaultRegion         = "us-east-1"
+	DefaultProbeTimeout   = 30 * time.Second
 )
 
 // Keys of the per-ObjectStore svc-cosi Secret.

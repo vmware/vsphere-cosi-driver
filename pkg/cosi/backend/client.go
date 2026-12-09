@@ -251,11 +251,11 @@ func (b *awsBackend) GetUserPolicy(ctx context.Context, user, policyName string)
 		return "", classify(operationGetUserPolicy, err)
 	}
 	if out.PolicyDocument == nil {
-		return "", errors.New("GetUserPolicy returned no policy document")
+		return "", fmt.Errorf("GetUserPolicy returned no policy document: %w", ErrInvalidDocument)
 	}
 	document, err := url.QueryUnescape(aws.ToString(out.PolicyDocument))
 	if err != nil {
-		return "", fmt.Errorf("decode GetUserPolicy document: %w", err)
+		return "", fmt.Errorf("decode GetUserPolicy document: %v: %w", err, ErrInvalidDocument)
 	}
 	return document, nil
 }

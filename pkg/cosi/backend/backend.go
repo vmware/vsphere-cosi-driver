@@ -26,10 +26,13 @@ import (
 
 // Errors returned by an ObjectStoreBackend. Anything else is treated as retryable.
 var (
-	ErrNotFound       = errors.New("not found")
-	ErrAlreadyExists  = errors.New("already exists")
-	ErrLimitExceeded  = errors.New("limit exceeded")
-	ErrBucketNotEmpty = errors.New("bucket is not empty")
+	ErrNotFound      = errors.New("not found")
+	ErrAlreadyExists = errors.New("already exists")
+	// ErrInvalidDocument means the object store returned a policy document that is
+	// empty or cannot be decoded. Callers treat it as "differs" and rewrite the policy.
+	ErrInvalidDocument = errors.New("unreadable policy document")
+	ErrLimitExceeded   = errors.New("limit exceeded")
+	ErrBucketNotEmpty  = errors.New("bucket is not empty")
 	// ErrBucketTaken means the bucket name belongs to another account.
 	ErrBucketTaken = errors.New("bucket name is taken")
 	// ErrAccessDenied means the credential is known but the action is not allowed.
