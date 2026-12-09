@@ -4,8 +4,8 @@ import hashlib
 
 import pytest
 
-from smoke.bucketaccess import access_matrix as m
-from smoke.bucketaccess import s3_probe
+from smoke.bucketaccess.support import oracle as m
+from smoke.bucketaccess.support import s3_probe
 
 
 def test_there_are_64_combinations_and_ids_are_unique():
@@ -133,7 +133,7 @@ def test_exec_runs_iam_and_s3_requests(monkeypatch):
 
 
 def test_log_text_handles_bytes_and_bytes_repr():
-    from smoke.bucketaccess.helpers import log_text
+    from smoke.bucketaccess.support.workload import log_text
     assert log_text("RESULT {}\n") == "RESULT {}\n"
     assert log_text(b"RESULT {}\n") == "RESULT {}\n"
     assert log_text("b'RESULT {\"a\": 1}\\n'") == 'RESULT {"a": 1}\n'
