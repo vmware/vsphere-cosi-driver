@@ -154,7 +154,6 @@ func TestBuildHonorsEachCategoryMode(t *testing.T) {
 		"s3:PutObjectTagging arn:aws:s3:::bc-1/*",
 		"s3:GetBucketTagging arn:aws:s3:::bc-1",
 		"s3:PutBucketTagging arn:aws:s3:::bc-1",
-		"s3:DeleteBucketTagging arn:aws:s3:::bc-1",
 	} {
 		if !got[permission] {
 			t.Errorf("missing permission %q: %v", permission, got)
@@ -163,6 +162,8 @@ func TestBuildHonorsEachCategoryMode(t *testing.T) {
 	for _, permission := range []string{
 		"s3:PutObject arn:aws:s3:::bc-1/*",
 		"s3:GetObjectTagging arn:aws:s3:::bc-1/*",
+		// Not a policy action in VBOSS; PutBucketTagging covers deleting bucket tags.
+		"s3:DeleteBucketTagging arn:aws:s3:::bc-1",
 	} {
 		if got[permission] {
 			t.Errorf("unexpected permission %q: %v", permission, got)
@@ -180,6 +181,48 @@ func TestBuildNeverGrantsDangerousActions(t *testing.T) {
 	for _, banned := range []string{"iam:", "PutBucketPolicy", "Acl", "ListAllMyBuckets", "Multipart", "ObjectVersion", "Location", `"*"`} {
 		if strings.Contains(raw, banned) {
 			t.Errorf("policy must not contain %q: %s", banned, raw)
+		}
+	}
+}
+
+// vbossAcceptedS3Actions lists the S3 policy actions Build may emit. Each one was accepted by
+// VBOSS PutUserPolicy on a live testbed (9 Dec 2026). The one action the driver used to emit
+// beyond these, s3:DeleteBucketTagging, is rejected as "not a valid action for this policy
+// source", which made every bucketMetadata ReadWrite grant fail. Extend this list only after
+// confirming VBOSS accepts the new action.
+var vbossAcceptedS3Actions = map[string]bool{
+	"s3:GetObject":           true,
+	"s3:PutObject":           true,
+	"s3:DeleteObject":        true,
+	"s3:ListBucket":          true,
+	"s3:GetObjectTagging":    true,
+	"s3:PutObjectTagging":    true,
+	"s3:DeleteObjectTagging": true,
+	"s3:GetBucketTagging":    true,
+	"s3:PutBucketTagging":    true,
+}
+
+func TestBuildEmitsOnlyVBOSSAcceptedActions(t *testing.T) {
+	modes := []Mode{None, ReadOnly, WriteOnly, ReadWrite}
+	for _, data := range modes {
+		for _, objectMetadata := range modes {
+			for _, bucketMetadata := range modes {
+				access := BucketAccess{
+					Bucket: "bc-1", ObjectData: data, ObjectMetadata: objectMetadata, BucketMetadata: bucketMetadata,
+				}
+				raw, err := Build([]BucketAccess{access})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, st := range decode(t, raw).Statement {
+					for _, action := range st.Action {
+						if !vbossAcceptedS3Actions[action] {
+							t.Errorf("modes %d/%d/%d emit %q, which VBOSS does not accept: %s",
+								data, objectMetadata, bucketMetadata, action, raw)
+						}
+					}
+				}
+			}
 		}
 	}
 }

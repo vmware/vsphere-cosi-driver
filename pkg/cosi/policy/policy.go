@@ -178,10 +178,12 @@ func bucketMetadataActions(mode Mode) ([]string, error) {
 	case WriteOnly:
 		return []string{"s3:PutBucketTagging"}, nil
 	case ReadWrite:
+		// There is no s3:DeleteBucketTagging policy action in RGW or VBOSS: PutBucketTagging
+		// also authorizes DeleteBucketTagging, and a policy naming the delete action is
+		// rejected with MalformedPolicyDocument. Object tags do have a separate delete action.
 		return []string{
 			"s3:GetBucketTagging",
 			"s3:PutBucketTagging",
-			"s3:DeleteBucketTagging",
 		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported access mode %d", mode)
