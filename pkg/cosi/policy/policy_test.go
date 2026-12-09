@@ -269,6 +269,50 @@ func mapsEqual(left, right map[string]bool) bool {
 	return true
 }
 
+// vbossAcceptedS3Actions lists the S3 policy actions Build may emit. Each one was accepted by
+// VBOSS PutUserPolicy on a live testbed (9 Dec 2026). The one action the driver used to emit
+// beyond these, s3:DeleteBucketTagging, is rejected as "not a valid action for this policy
+// source", which made every bucketMetadata ReadWrite grant fail. Extend this list only after
+// confirming VBOSS accepts the new action.
+var vbossAcceptedS3Actions = map[string]bool{
+	"s3:GetObject":                true,
+	"s3:PutObject":                true,
+	"s3:DeleteObject":             true,
+	"s3:AbortMultipartUpload":     true,
+	"s3:ListMultipartUploadParts": true,
+	"s3:ListBucket":               true,
+	"s3:GetObjectTagging":         true,
+	"s3:PutObjectTagging":         true,
+	"s3:DeleteObjectTagging":      true,
+	"s3:GetBucketTagging":         true,
+	"s3:PutBucketTagging":         true,
+}
+
+func TestBuildEmitsOnlyVBOSSAcceptedActions(t *testing.T) {
+	modes := []Mode{None, ReadOnly, WriteOnly, ReadWrite}
+	for _, data := range modes {
+		for _, objectMetadata := range modes {
+			for _, bucketMetadata := range modes {
+				access := BucketAccess{
+					Bucket: "bc-1", ObjectData: data, ObjectMetadata: objectMetadata, BucketMetadata: bucketMetadata,
+				}
+				raw, err := Build([]BucketAccess{access})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, st := range decode(t, raw).Statement {
+					for _, action := range st.Action {
+						if !vbossAcceptedS3Actions[action] {
+							t.Errorf("modes %d/%d/%d emit %q, which VBOSS does not accept: %s",
+								data, objectMetadata, bucketMetadata, action, raw)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestBuildSeveralBuckets(t *testing.T) {
 	raw, err := Build([]BucketAccess{
 		{Bucket: "bc-1", ObjectData: ReadOnly},
