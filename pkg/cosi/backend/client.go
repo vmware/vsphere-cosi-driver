@@ -17,11 +17,11 @@ limitations under the License.
 package backend
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -76,8 +76,7 @@ type provider struct {
 }
 
 type cachedBackend struct {
-	fingerprint string
-	backend     *awsBackend
+	backend *awsBackend
 }
 
 // NewProvider returns a Provider that caches one SDK-backed ObjectStoreBackend per
@@ -93,12 +92,11 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	if err != nil {
 		return nil, err
 	}
-	fingerprint := serviceConfigFingerprint(cfg)
 	key := parameters[cositypes.ParameterObjectStore]
 
 	p.mu.Lock()
 	cached, ok := p.backends[key]
-	if ok && cached.fingerprint == fingerprint {
+	if ok && sameServiceConfig(cached.backend.cfg, cfg) {
 		p.mu.Unlock()
 		return cached.backend, nil
 	}
@@ -116,13 +114,13 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	p.mu.Lock()
 	// Another request may have populated the cache while this backend was being
 	// constructed. Reuse that client and close the unused transport's idle conns.
-	if cached, ok := p.backends[key]; ok && cached.fingerprint == fingerprint {
+	if cached, ok := p.backends[key]; ok && sameServiceConfig(cached.backend.cfg, cfg) {
 		p.mu.Unlock()
 		backend.closeIdleConnections()
 		return cached.backend, nil
 	}
 	old := p.backends[key]
-	p.backends[key] = cachedBackend{fingerprint: fingerprint, backend: backend}
+	p.backends[key] = cachedBackend{backend: backend}
 	p.mu.Unlock()
 	if old.backend != nil {
 		old.backend.closeIdleConnections()
@@ -130,18 +128,13 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	return backend, nil
 }
 
-func serviceConfigFingerprint(cfg *store.ServiceConfig) string {
-	h := sha256.New()
-	for _, field := range [][]byte{
-		[]byte(cfg.AccessKey), []byte(cfg.SecretKey), []byte(cfg.IAMEndpoint),
-		[]byte(cfg.S3Endpoint), []byte(cfg.Region), cfg.CA,
-	} {
-		var length [8]byte
-		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
-		_, _ = h.Write(length[:])
-		_, _ = h.Write(field)
-	}
-	return fmt.Sprintf("%x", h.Sum(nil))
+// sameServiceConfig reports whether two resolved credentials are identical, so a
+// rotated key, endpoint or CA replaces the cached client. The secret is compared
+// in constant time and never hashed or logged.
+func sameServiceConfig(a, b *store.ServiceConfig) bool {
+	return subtle.ConstantTimeCompare([]byte(a.SecretKey), []byte(b.SecretKey)) == 1 &&
+		a.AccessKey == b.AccessKey && a.IAMEndpoint == b.IAMEndpoint &&
+		a.S3Endpoint == b.S3Endpoint && a.Region == b.Region && bytes.Equal(a.CA, b.CA)
 }
 
 // NewObjectStoreBackend builds an ObjectStoreBackend for the given svc-cosi credential.
