@@ -22,3 +22,5 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # shellcheck disable=SC2046
 GOOS=linux go vet $(go list ./...)
+# A separate module, so ./... above does not reach it.
+(cd test/minio-iam-shim && GOOS=linux go vet -tags integration ./...)

@@ -6,3 +6,6 @@ vendor/
 # Python e2e suite
 __pycache__/
 .pytest_cache/
+
+# Output of go build in the shim module
+/test/minio-iam-shim/minio-iam-shim
