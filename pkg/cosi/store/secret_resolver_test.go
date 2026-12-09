@@ -34,7 +34,7 @@ import (
 
 func TestServiceSecretResolverUsesObjectStoreNamespaceAndName(t *testing.T) {
 	client := fake.NewSimpleClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-store-a-ns-store-a", Namespace: cositypes.DefaultNamespace, Annotations: map[string]string{cositypes.AnnotationObjectStore: "store-a-ns/store-a"}},
+		ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "store-a-ns", "store-a"), Namespace: cositypes.DefaultNamespace},
 		Data: map[string][]byte{
 			cositypes.ServiceKeyAccessKey:   []byte("A"),
 			cositypes.ServiceKeySecretKey:   []byte("S"),
@@ -58,7 +58,7 @@ func TestServiceSecretResolverUsesObjectStoreNamespaceAndName(t *testing.T) {
 func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *testing.T) {
 	client := fake.NewSimpleClientset(
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-team-a-store-a", Namespace: cositypes.DefaultNamespace, Annotations: map[string]string{cositypes.AnnotationObjectStore: "team-a/store-a"}},
+			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-a", "store-a"), Namespace: cositypes.DefaultNamespace},
 			Data: map[string][]byte{
 				cositypes.ServiceKeyAccessKey:   []byte("A"),
 				cositypes.ServiceKeySecretKey:   []byte("S"),
@@ -67,7 +67,7 @@ func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *te
 			},
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-team-b-store-a", Namespace: cositypes.DefaultNamespace, Annotations: map[string]string{cositypes.AnnotationObjectStore: "team-b/store-a"}},
+			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-b", "store-a"), Namespace: cositypes.DefaultNamespace},
 			Data: map[string][]byte{
 				cositypes.ServiceKeyAccessKey:   []byte("B"),
 				cositypes.ServiceKeySecretKey:   []byte("T"),
@@ -108,43 +108,11 @@ func TestServiceSecretNameDisambiguatesNamespaceNameCollisions(t *testing.T) {
 	}
 }
 
-func TestServiceSecretResolverPrefersCollisionSafeName(t *testing.T) {
-	objectStoreNamespace, objectStoreName := "team", "x-prod"
-	collisionSafeName, err := serviceSecretName(objectStoreNamespace, objectStoreName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyName := legacyServiceSecretName(objectStoreNamespace, objectStoreName)
-	client := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: legacyName, Namespace: cositypes.DefaultNamespace},
-			Data: map[string][]byte{
-				cositypes.ServiceKeyAccessKey:   []byte("legacy"),
-				cositypes.ServiceKeySecretKey:   []byte("legacy-secret"),
-				cositypes.ServiceKeyIAMEndpoint: []byte("https://iam.legacy.example"),
-				cositypes.ServiceKeyS3Endpoint:  []byte("https://s3.legacy.example"),
-			},
-		},
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: collisionSafeName, Namespace: cositypes.DefaultNamespace},
-			Data: map[string][]byte{
-				cositypes.ServiceKeyAccessKey:   []byte("canonical"),
-				cositypes.ServiceKeySecretKey:   []byte("canonical-secret"),
-				cositypes.ServiceKeyIAMEndpoint: []byte("https://iam.canonical.example"),
-				cositypes.ServiceKeyS3Endpoint:  []byte("https://s3.canonical.example"),
-			},
-		},
-	)
+func TestServiceSecretResolverDoesNotUseLegacyName(t *testing.T) {
+	client := fake.NewSimpleClientset(namedSecret("svc-cosi-team-x-prod"))
 	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
-
-	cfg, err := resolver.Resolve(context.Background(), map[string]string{
-		cositypes.ParameterObjectStore: objectStoreNamespace + "/" + objectStoreName,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AccessKey != "canonical" {
-		t.Fatalf("resolver used the legacy Secret despite the canonical Secret being present: %q", cfg.AccessKey)
+	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: "team/x-prod"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a Secret without the collision-safe name must not resolve, got %v", err)
 	}
 }
 
@@ -167,9 +135,9 @@ func TestServiceSecretResolverRejectsInvalidReference(t *testing.T) {
 	}
 }
 
-func legacySecret(name string, annotations map[string]string) *corev1.Secret {
+func namedSecret(name string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cositypes.DefaultNamespace, Annotations: annotations},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cositypes.DefaultNamespace},
 		Data: map[string][]byte{
 			cositypes.ServiceKeyAccessKey:   []byte("A"),
 			cositypes.ServiceKeySecretKey:   []byte("S"),
@@ -179,40 +147,11 @@ func legacySecret(name string, annotations map[string]string) *corev1.Secret {
 	}
 }
 
-func TestServiceSecretResolverIgnoresLegacySecretOfAnotherObjectStore(t *testing.T) {
-	// svc-cosi-a-b-c is the legacy name for both a-b/c and a/b-c.
-	client := fake.NewSimpleClientset(legacySecret("svc-cosi-a-b-c",
-		map[string]string{cositypes.AnnotationObjectStore: "a-b/c"}))
-	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
-
-	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: "a/b-c"}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("want ErrNotFound for the other store's Secret, got %v", err)
+func mustSecretName(t *testing.T, namespace, name string) string {
+	t.Helper()
+	n, err := serviceSecretName(namespace, name)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: "a-b/c"}); err != nil {
-		t.Fatalf("owner must still resolve: %v", err)
-	}
-}
-
-func TestServiceSecretResolverFallsBackToLegacyWhenHashedNameIsTooLong(t *testing.T) {
-	ns, name := strings.Repeat("n", 24), strings.Repeat("s", 24) // legacy 58 chars, hashed 71
-	legacy := cositypes.ServiceSecretPrefix + "-" + ns + "-" + name
-	if len(legacy) > 63 {
-		t.Fatalf("test setup: legacy name is %d characters", len(legacy))
-	}
-	client := fake.NewSimpleClientset(legacySecret(legacy, map[string]string{cositypes.AnnotationObjectStore: ns + "/" + name}))
-	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
-
-	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: ns + "/" + name}); err != nil {
-		t.Fatalf("existing legacy Secret must keep working: %v", err)
-	}
-}
-
-func TestServiceSecretResolverIgnoresUnannotatedLegacySecret(t *testing.T) {
-	client := fake.NewSimpleClientset(legacySecret("svc-cosi-a-b-c", nil))
-	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
-	for _, ref := range []string{"a-b/c", "a/b-c"} {
-		if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: ref}); !errors.Is(err, ErrNotFound) {
-			t.Errorf("%s: want ErrNotFound for an unannotated legacy Secret, got %v", ref, err)
-		}
-	}
+	return n
 }

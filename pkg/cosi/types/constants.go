@@ -44,7 +44,7 @@ const (
 	CredentialSecretPrefix = "cosi-cred-"
 
 	// ParameterObjectStore names the ObjectStore (namespace/name); the reference
-	// selects svc-cosi-<namespace>-<name> in the driver's namespace.
+	// selects svc-cosi-<namespace>-<name>-<hash> in the driver's namespace.
 	ParameterObjectStore = "objectStore"
 
 	// ObjectStoreAccessPolicyGroup identifies the vSphere COSI policy API.
@@ -56,11 +56,8 @@ const (
 
 	DefaultNamespace    = "vmware-system-cosi"
 	ServiceSecretPrefix = "svc-cosi"
-	// AnnotationObjectStore, when set on a service Secret, names the ObjectStore
-	// (namespace/name) the credential belongs to.
-	AnnotationObjectStore = "cosi.vmware.com/object-store"
-	DefaultRegion         = "us-east-1"
-	DefaultProbeTimeout   = 30 * time.Second
+	DefaultRegion       = "us-east-1"
+	DefaultProbeTimeout = 30 * time.Second
 )
 
 // Keys of the per-ObjectStore svc-cosi Secret.

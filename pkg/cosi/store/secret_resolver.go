@@ -26,7 +26,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -46,7 +45,7 @@ type ServiceSecretResolver struct {
 
 // NewServiceSecretResolver returns a resolver for Secrets named
 // svc-cosi-<objectstore-namespace>-<objectstore-name>-<hash> in the driver's
-// namespace. It also reads the legacy name during migration.
+// namespace.
 func NewServiceSecretResolver(secrets SecretClient) ServiceResolver {
 	return &ServiceSecretResolver{secrets: secrets}
 }
@@ -59,31 +58,11 @@ func (r *ServiceSecretResolver) Resolve(ctx context.Context, parameters map[stri
 	if err != nil {
 		return nil, err
 	}
-	legacyName := legacyServiceSecretName(objectStoreNamespace, objectStoreName)
-	name, nameErr := serviceSecretName(objectStoreNamespace, objectStoreName)
-	if nameErr != nil && len(legacyName) > serviceSecretMaxLength {
-		return nil, nameErr
+	name, err := serviceSecretName(objectStoreNamespace, objectStoreName)
+	if err != nil {
+		return nil, err
 	}
-	var secret *corev1.Secret
-	if nameErr == nil {
-		secret, err = r.secrets.Get(ctx, name, metav1.GetOptions{})
-	} else {
-		// The collision-safe name does not fit, but an existing legacy Secret does.
-		err = apierrors.NewNotFound(corev1.Resource("secrets"), name)
-	}
-	if apierrors.IsNotFound(err) && legacyName != name {
-		// Keep existing installations working while the operator moves to the
-		// collision-safe name. The new Secret wins when both exist. Legacy names
-		// are ambiguous (a-b/c and a/b-c), so a legacy Secret is used only when its
-		// object-store annotation names this ObjectStore.
-		legacy, legacyErr := r.secrets.Get(ctx, legacyName, metav1.GetOptions{})
-		switch {
-		case legacyErr == nil && legacyBelongsTo(legacy, objectStoreNamespace, objectStoreName):
-			secret, err, name = legacy, nil, legacyName
-		case legacyErr != nil && !apierrors.IsNotFound(legacyErr):
-			secret, err, name = nil, legacyErr, legacyName
-		}
-	}
+	secret, err := r.secrets.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, fmt.Errorf("secret %q: %w", name, ErrNotFound)
 	}
@@ -145,25 +124,14 @@ func parseObjectStoreRef(ref string) (string, string, error) {
 }
 
 func serviceSecretName(objectStoreNamespace, objectStoreName string) (string, error) {
-	legacyName := legacyServiceSecretName(objectStoreNamespace, objectStoreName)
+	base := cositypes.ServiceSecretPrefix + "-" + objectStoreNamespace + "-" + objectStoreName
 	digest := sha256.Sum256([]byte(objectStoreNamespace + "/" + objectStoreName))
 	hash := hex.EncodeToString(digest[:])[:serviceSecretHashLength]
-	name := legacyName + "-" + hash
+	name := base + "-" + hash
 	if len(name) > serviceSecretMaxLength {
 		return "", status.Errorf(codes.InvalidArgument,
 			"ObjectStore reference %q/%q produces service Secret name %q longer than %d characters",
 			objectStoreNamespace, objectStoreName, name, serviceSecretMaxLength)
 	}
 	return name, nil
-}
-
-func legacyServiceSecretName(objectStoreNamespace, objectStoreName string) string {
-	return cositypes.ServiceSecretPrefix + "-" + objectStoreNamespace + "-" + objectStoreName
-}
-
-// legacyBelongsTo accepts a legacy-named Secret only when its annotation names
-// this ObjectStore. Legacy names are ambiguous, so an unannotated Secret is never
-// used.
-func legacyBelongsTo(secret *corev1.Secret, namespace, name string) bool {
-	return secret.Annotations[cositypes.AnnotationObjectStore] == namespace+"/"+name
 }
