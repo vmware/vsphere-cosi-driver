@@ -1,6 +1,7 @@
 """Reusable Supervisor fixtures for the COSI smoke scenarios."""
 
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -986,3 +987,29 @@ def consumer_pod(core_v1, smoke, target_namespace, bucket_access):
             if exc.status != 404:
                 raise
         _wait_pod_deleted(core_v1, name, target_namespace, smoke.timeout)
+
+
+# --- the handle the BucketAccess, BucketClaim and OSAP tests share ---
+
+SESSION_START = datetime.datetime.now(datetime.timezone.utc)  # fixtures of this run are newer
+
+
+@pytest.fixture(scope="session")
+def env(custom_objects, core_v1, apps_v1, smoke, target_namespace, bucket_class, bucket_access_class):
+    """What a test needs to create COSI objects and run S3 probes in the target namespace."""
+    # imported here: smoke.support re-exports helpers from this module
+    from smoke.support.environment import Env
+    from smoke.support.sweep import sweep_leftovers
+    from smoke.support.workload import close_probe_runner
+
+    handle = Env(
+        custom_objects=custom_objects, core_v1=core_v1, apps_v1=apps_v1, smoke=smoke,
+        namespace=target_namespace,
+        bucket_class=bucket_class["metadata"]["name"],
+        access_class=bucket_access_class["metadata"]["name"],
+    )
+    removed = sweep_leftovers(handle, SESSION_START)  # a killed run leaves objects that would block bucket deletion
+    if removed:
+        print(f"swept {len(removed)} leftover objects from an earlier run: {removed}")
+    yield handle
+    close_probe_runner(handle)

@@ -1,7 +1,7 @@
 # COSI smoke tests
 
 These are reusable pytest smoke-test utilities. The interactive workflow is implemented by
-`hack/cosi-e2e-smoke.py`. Feature branches add resource-specific assertions under `crs/`.
+`hack/cosi-e2e-smoke.py`. Each resource has its own folder; feature branches add assertions there.
 
 The layout follows the resource boundary directly:
 
@@ -9,8 +9,12 @@ The layout follows the resource boundary directly:
 smoke/
 ├── conftest.py       # shared Supervisor fixtures and lifecycle helpers
 ├── cosi_admin.py     # admin API bootstrap copied into the pod: creates the account root user, then the non-root svc-cosi service user (scoped policy); only that key is handed to the driver
-├── consumer_pod/     # consumer-pod Secret-mount smoke assertion
-└── crs/              # resource-specific smoke assertions
+├── support/          # shared helpers: probe runner, claims and accesses, policy changes, sweep
+├── bucketclaim/      # BucketClaim and BucketClass: provisioning, Retain, claim deletion, cleanup
+├── bucketaccess/     # BucketAccess and BucketAccessClass: permissions, shapes, resilience, isolation
+├── osap/             # ObjectStoreAccessPolicy and what it allows
+├── service_secret/   # the driver's service Secret contract
+└── consumer_pod/     # consumer-pod Secret-mount smoke assertion
 ```
 
 Run feature smoke scenarios after setting `smoke.objectstore_name` in the selected YAML file

@@ -6,11 +6,11 @@ and requiring it for cleanup would strand the Bucket. Creation still needs the p
 
 import pytest
 
-from smoke.bucketaccess.support.k8s import delete_custom, get_custom, wait_custom_deleted
-from smoke.bucketaccess.support.policy import allowed_stores, policy_absent
-from smoke.bucketaccess.support.resources import temporary_claim
+from smoke.support.k8s import delete_custom, get_custom, wait_custom_deleted
+from smoke.support.policy import allowed_stores, policy_absent
+from smoke.support.resources import temporary_claim
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.provisioning]
+pytestmark = [pytest.mark.smoke, pytest.mark.bucketclaim]
 
 OTHER_STORE = [{"name": "some-other-store", "namespace": "some-other-namespace"}]
 
