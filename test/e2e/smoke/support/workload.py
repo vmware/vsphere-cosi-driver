@@ -15,7 +15,7 @@ from kubernetes.client.rest import ApiException
 from kubernetes.stream import stream
 
 import e2e_wait
-from smoke.bucketaccess.support.k8s import CONSUMER_USER_ID, wait_pod_deleted
+from smoke.support.k8s import CONSUMER_USER_ID, wait_pod_deleted
 
 PROBE_SCRIPT = Path(__file__).with_name("s3_probe.py")
 PROBE_PATH = "/tmp/s3_probe.py"  # where the runner pod keeps the script

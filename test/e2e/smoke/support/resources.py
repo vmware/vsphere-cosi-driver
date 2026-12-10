@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from kubernetes.client.rest import ApiException
 
 import e2e_wait
-from smoke.bucketaccess.support.k8s import (
+from smoke.support.k8s import (
     COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted, wait_ready, wait_secret_deleted,
 )
 

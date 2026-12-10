@@ -2,10 +2,10 @@
 
 import pytest
 
-from smoke.bucketaccess.support.credentials import read_credentials
-from smoke.bucketaccess.support.modes import ALL_RO, ALL_RW
-from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
-from smoke.bucketaccess.support.workload import DENIED, run_probe
+from smoke.support.credentials import read_credentials
+from smoke.support.modes import ALL_RO, ALL_RW
+from smoke.support.resources import bucket_access, temporary_claim, unique
+from smoke.support.workload import DENIED, run_probe
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.permissions]
 

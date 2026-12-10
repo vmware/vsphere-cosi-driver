@@ -6,11 +6,11 @@ import uuid
 import pytest
 from kubernetes.client.rest import ApiException
 
-from smoke.bucketaccess.support.k8s import (
+from smoke.support.k8s import (
     COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted,
 )
-from smoke.bucketaccess.support.modes import DATA_RW
-from smoke.bucketaccess.support.resources import access_body, temporary_claim, unique
+from smoke.support.modes import DATA_RW
+from smoke.support.resources import access_body, temporary_claim, unique
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.access_shapes]
 

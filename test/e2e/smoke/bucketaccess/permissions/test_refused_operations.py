@@ -2,8 +2,8 @@
 
 import pytest
 
-from smoke.bucketaccess.support import oracle
-from smoke.bucketaccess.support.oracle import is_refused
+from smoke.support import oracle
+from smoke.support.oracle import is_refused
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.permissions]
 
