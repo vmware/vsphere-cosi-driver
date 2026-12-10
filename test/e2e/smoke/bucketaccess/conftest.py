@@ -1,13 +1,12 @@
 """Fixtures for the BucketAccess tests.
 
-Shared:    env (clients and names), apps_v1.
+Shared:    env lives in smoke/conftest.py.
 63 keys:   other_bucket, matrix_accesses, matrix_results, matrix_policies (63 live accesses, probed
            once and shared by permissions/ and resilience/test_restart_with_all_accesses.py).
 Other:     multi_access_class (a MultipleBuckets BucketAccessClass).
 Fixtures are built only when a test asks for them.
 """
 
-import datetime
 import uuid
 from dataclasses import dataclass, replace
 
@@ -16,38 +15,13 @@ from kubernetes import client
 from kubernetes.client.rest import ApiException
 
 import e2e_wait
-from smoke.bucketaccess.support import oracle
-from smoke.bucketaccess.support.credentials import read_credentials, read_service_credentials
-from smoke.bucketaccess.support.environment import Env
-from smoke.bucketaccess.support.k8s import (
+from smoke.support import oracle
+from smoke.support.credentials import read_credentials, read_service_credentials
+from smoke.support.k8s import (
     COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted, wait_ready, wait_secret_deleted,
 )
-from smoke.bucketaccess.support.resources import access_body
-from smoke.bucketaccess.support.sweep import sweep_leftovers
-from smoke.bucketaccess.support.workload import close_probe_runner, parse_user_policy, run_probe
-
-SESSION_START = datetime.datetime.now(datetime.timezone.utc)  # fixtures of this run are newer
-
-
-@pytest.fixture(scope="session")
-def apps_v1(api_client):
-    return client.AppsV1Api(api_client)
-
-
-@pytest.fixture(scope="session")
-def env(custom_objects, core_v1, apps_v1, smoke, target_namespace, bucket_class, bucket_access_class):
-    """What a test needs to create COSI objects and run S3 probes in the target namespace."""
-    handle = Env(
-        custom_objects=custom_objects, core_v1=core_v1, apps_v1=apps_v1, smoke=smoke,
-        namespace=target_namespace,
-        bucket_class=bucket_class["metadata"]["name"],
-        access_class=bucket_access_class["metadata"]["name"],
-    )
-    removed = sweep_leftovers(handle, SESSION_START)  # a killed run leaves objects that would block bucket deletion
-    if removed:
-        print(f"swept {len(removed)} leftover objects from an earlier run: {removed}")
-    yield handle
-    close_probe_runner(handle)
+from smoke.support.resources import access_body
+from smoke.support.workload import parse_user_policy, run_probe
 
 
 # --- the 63-access matrix ---

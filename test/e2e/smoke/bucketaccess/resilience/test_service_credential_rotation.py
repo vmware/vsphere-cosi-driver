@@ -5,9 +5,9 @@ import time
 
 import pytest
 
-from smoke.bucketaccess.support.k8s import get_custom, wait_ready
-from smoke.bucketaccess.support.modes import DATA_RW
-from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
+from smoke.support.k8s import get_custom, wait_ready
+from smoke.support.modes import DATA_RW
+from smoke.support.resources import bucket_access, temporary_claim, unique
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.resilience]
 

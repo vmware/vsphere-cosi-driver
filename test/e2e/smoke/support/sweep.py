@@ -11,12 +11,12 @@ import datetime
 
 from kubernetes.client.rest import ApiException
 
-from smoke.bucketaccess.support.credentials import read_credentials
-from smoke.bucketaccess.support.k8s import COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted
-from smoke.bucketaccess.support.modes import DATA_RW
-from smoke.bucketaccess.support.rollout import restart_cosi_controller
-from smoke.bucketaccess.support.resources import bucket_access, delete_bucket_access, unique
-from smoke.bucketaccess.support.workload import empty_bucket
+from smoke.support.credentials import read_credentials
+from smoke.support.k8s import COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted
+from smoke.support.modes import DATA_RW
+from smoke.support.rollout import restart_cosi_controller
+from smoke.support.resources import bucket_access, delete_bucket_access, unique
+from smoke.support.workload import empty_bucket
 
 PREFIX = "pytest-cosi-"
 

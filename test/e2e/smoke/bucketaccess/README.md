@@ -10,14 +10,21 @@ imported from the driver, so the oracle and the implementation cannot share a bu
 Tests are grouped by what they prove.
 
 ```
-bucketaccess/
-  conftest.py       fixtures: env, the 63-access matrix, multi_access_class
-  permissions/      what a key may and may not do
-  access_shapes/    how a BucketAccess is composed
-  lifecycle/        create, revoke, delete
-  resilience/       driver restart, credential rotation
-  isolation/        which namespace and store may use which bucket
-  support/
+smoke/
+  conftest.py       shared fixtures, including env
+  support/          helpers shared by bucketaccess/, bucketclaim/ and osap/
+  bucketaccess/
+    conftest.py     fixtures: the 63-access matrix, multi_access_class
+    basics/         a BucketAccess and its class become ready
+    permissions/    what a key may and may not do
+    access_shapes/  how a BucketAccess is composed
+    lifecycle/      create, revoke, delete
+    resilience/     driver restart, credential rotation
+    isolation/      keys from different namespaces
+  bucketclaim/      claims and buckets: provisioning, Retain, deletion, cleanup
+  osap/             the ObjectStoreAccessPolicy and what it allows
+
+support/ (shared)
     oracle.py       independent model of what each accessModes combination may do
     s3_probe.py     the in-pod workload (standard library only, SigV4)
     workload.py     run_probe, request builders (put_object, ...), result parsing
@@ -26,11 +33,12 @@ bucketaccess/
     rollout.py      restart the driver or the COSI controller
     policy.py       change or remove the namespace's ObjectStoreAccessPolicy, restored afterwards
     sweep.py        remove leftovers of an interrupted run
+    backend_user.py a temporary user with access to one bucket, for tests no BucketAccess covers
     environment.py, modes.py, k8s.py
 ```
 
 Each folder has a marker of the same name (`permissions`, `access_shapes`, `lifecycle`,
-`resilience`, `isolation`), and everything has `bucketaccess`.
+`resilience`, `isolation`), and everything has `bucketaccess`. `bucketclaim/` and `osap/` have the markers `bucketclaim` and `osap`.
 
 ```bash
 # everything (63 users)
@@ -211,11 +219,10 @@ drift from what the tests expect.
 | File | What it proves |
 | --- | --- |
 | `test_cross_namespace.py` | Keys from two namespaces on one store reach only their own bucket |
-| `test_access_policy_enforcement.py` | The policy exists and is used: a claim and an access succeed when it allows the store, and are refused with `PermissionDenied` when it excludes the store or is missing; a refused access is granted once the policy is restored; an existing access can still be revoked without the policy |
 
-Scope: access, permissions, S3 behavior, credentials (Secrets), the ObjectStoreAccessPolicy and
-backend behavior. Bucket provisioning (claim and bucket deletion, static buckets, deletion policy,
-namespace teardown) is tested with the bucket tests in PR #18, so there is no claim-deletion test here.
+Scope: access, permissions, S3 behavior, credentials (Secrets) and backend behavior. The
+ObjectStoreAccessPolicy tests are in `smoke/osap/`, and claim and bucket provisioning, Retain, deletion
+and cleanup are in `smoke/bucketclaim/`; they use the same `support/` helpers.
 
 Not covered here: a driver started without a needed `svc-cosi` permission needs the
 account root key (not available to the suite), and a multi-replica driver.
@@ -224,7 +231,7 @@ account root key (not available to the suite), and a multi-replica driver.
 
 - `GetBucketAcl`, `PutBucketAcl` and `PutBucketVersioning` return 405 (not implemented); the oracle counts 403, 405 and 501 as refused.
 - Bucket tag values are stricter than object tag values: `&` is rejected with 400, and non-ASCII, `+` and `=` also failed in the lifecycle test, so it uses a plain bucket tag value.
-- The COSI controller can leave a BucketClaim terminating after its BucketAccess is deleted (`issue-cosi-controller-claim-stuck-terminating`); only a controller restart clears it. `support/sweep.py` restarts the controller when that blocks cleanup of a leftover claim.
+- The COSI controller can leave a BucketClaim terminating after its BucketAccess is deleted (`issue-cosi-controller-claim-stuck-terminating`); only a controller restart clears it. `bucketclaim/test_claim_deletion.py` restarts the controller and reports xfail; `support/sweep.py` restarts it when that blocks cleanup of a leftover claim.
 - Restarting `cosi-controller` with a rolling update deadlocks (host network, fixed ports, `maxUnavailable: 0`), so `restart_cosi_controller` deletes the pod instead.
 
 ## Cleanup rule

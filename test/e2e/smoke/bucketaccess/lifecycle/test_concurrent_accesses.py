@@ -5,14 +5,14 @@ import time
 import pytest
 
 import e2e_wait
-from smoke.bucketaccess.support.credentials import read_credentials
-from smoke.bucketaccess.support.k8s import (
+from smoke.support.credentials import read_credentials
+from smoke.support.k8s import (
     COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted, wait_secret_deleted,
 )
-from smoke.bucketaccess.support.modes import DATA_RW
-from smoke.bucketaccess.support.resources import access_body, temporary_claim
-from smoke.bucketaccess.support.rollout import restart_driver
-from smoke.bucketaccess.support.workload import DENIED, delete_object, put_object, run_probe, statuses
+from smoke.support.modes import DATA_RW
+from smoke.support.resources import access_body, temporary_claim
+from smoke.support.rollout import restart_driver
+from smoke.support.workload import DENIED, delete_object, put_object, run_probe, statuses
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.lifecycle]
 

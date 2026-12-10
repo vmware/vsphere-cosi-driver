@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from kubernetes.client.rest import ApiException
 
 import e2e_wait
-from smoke.bucketaccess.support.k8s import POLICY_GROUP, POLICY_NAME, POLICY_PLURAL, POLICY_VERSION
+from smoke.support.k8s import POLICY_GROUP, POLICY_NAME, POLICY_PLURAL, POLICY_VERSION
 
 
 def get_policy(env):

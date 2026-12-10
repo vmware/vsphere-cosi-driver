@@ -202,6 +202,7 @@ spec:
           image: localhost:5000/vmware/cosi-provisioner-sidecar:<cosi_sidecar_ver>
           args:
             - "--leader-elect"
+            - "--health-probe-bind-address=127.0.0.1:8081"
           env:
             - name: COSI_ENDPOINT
               value: "unix:///var/lib/cosi/cosi.sock"
@@ -214,11 +215,33 @@ spec:
             runAsNonRoot: true
             runAsUser: 65534
             runAsGroup: 65533
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          livenessProbe:
+            httpGet:
+              host: 127.0.0.1
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              host: 127.0.0.1
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 5
           volumeMounts:
             - mountPath: /var/lib/cosi
               name: socket-dir
         - name: vsphere-cosi-driver
           image: localhost:5000/vmware/vsphere-cosi:<vsphere_cosi_ver>
+          args:
+            - "--kubernetes-client-qps=50"
+            - "--kubernetes-client-burst=100"
           env:
             - name: COSI_ENDPOINT
               value: "unix:///var/lib/cosi/cosi.sock"
@@ -236,6 +259,11 @@ spec:
             runAsNonRoot: true
             runAsUser: 65534
             runAsGroup: 65533
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
           resources:
             requests:
               memory: 100Mi

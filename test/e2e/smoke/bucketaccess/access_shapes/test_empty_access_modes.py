@@ -6,8 +6,8 @@ import pytest
 from kubernetes.client.rest import ApiException
 
 import e2e_wait
-from smoke.bucketaccess.support.k8s import COSI_GROUP, COSI_VERSION, delete_custom, get_custom
-from smoke.bucketaccess.support.resources import access_body
+from smoke.support.k8s import COSI_GROUP, COSI_VERSION, delete_custom, get_custom
+from smoke.support.resources import access_body
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.access_shapes]
 

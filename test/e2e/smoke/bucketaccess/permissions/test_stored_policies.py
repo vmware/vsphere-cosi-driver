@@ -7,7 +7,7 @@ Reading the stored policy closes that gap: those actions must not be in any poli
 
 import pytest
 
-from smoke.bucketaccess.support import oracle
+from smoke.support import oracle
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.permissions]
 
