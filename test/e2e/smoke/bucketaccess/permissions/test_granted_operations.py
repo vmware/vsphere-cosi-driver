@@ -5,7 +5,7 @@ import pytest
 from smoke.bucketaccess.support import oracle
 from smoke.bucketaccess.support.oracle import is_refused
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.matrix]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.permissions]
 
 COMBINATIONS = [c for c in oracle.combinations() if c != (oracle.UNSET,) * 3]
 

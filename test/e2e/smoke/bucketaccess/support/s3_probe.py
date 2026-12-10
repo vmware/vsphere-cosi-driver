@@ -1,17 +1,19 @@
 """In-pod S3 workload that probes what each BucketAccess key may do.
 
-Copied into a short-lived pod (python image, standard library only). Every combination's
-credentials are mounted at <root>/<ID>/{AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,
-AWS_ENDPOINT_URL,BUCKET_NAME}. For each combination the probe seeds state with the
+Copied once into a long-lived runner pod (python image, standard library only) and started with
+`kubectl exec` for every probe. The caller writes a JSON payload file,
+{"creds": {<label>: {AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ENDPOINT_URL, BUCKET_NAME?}},
+"spec": ...}, and passes its path as <payload>. For each combination the probe seeds state with the
 all-ReadWrite key (ID "XXX"), runs every operation with the combination's own key, and
 records the HTTP status. The pytest side judges the result: 403 means denied, anything
 else means the request was authorized (a missing key is 404, a missing tag set is 404,
 and so on, which still proves the policy let the call through).
 
 Modes (argv[1]):
-  matrix <root> <other-bucket>   probe every combination (see above)
-  exec <root>                    run the requests in $SPEC (JSON list) and report each status
-  lifecycle <root>               end-to-end object workflow from $SPEC (multipart, copy, tags, presign)
+  matrix <payload> <other-bucket>  probe every combination (see above)
+  exec <payload>                   run the requests in spec (JSON list) and report each status
+  lifecycle <payload>              end-to-end object workflow from spec (multipart, copy, tags, presign)
+  empty <payload>                  delete every object in spec["bucket"] using the credentials labelled "k"
 
 Output: one line "RESULT <json>".
 """
@@ -85,17 +87,14 @@ def md5_header(body):
     return {"content-md5": base64.b64encode(hashlib.md5(body).digest()).decode()}
 
 
-def load(root):
-    """Read every mounted combination: ID -> (access key, secret key, endpoint, bucket)."""
-    out = {}
-    for combo in sorted(os.listdir(root)):
-        if combo.startswith(".") or not os.path.isdir(os.path.join(root, combo)):
-            continue
-        read = lambda name: open(os.path.join(root, combo, name), encoding="utf-8").read().strip()
-        bucket = os.path.join(root, combo, "BUCKET_NAME")
-        out[combo] = (read("AWS_ACCESS_KEY_ID"), read("AWS_SECRET_ACCESS_KEY"), read("AWS_ENDPOINT_URL"),
-                      read("BUCKET_NAME") if os.path.exists(bucket) else "")
-    return out
+def load(path):
+    """Read the payload file: ({label: (access key, secret key, endpoint, bucket)}, spec)."""
+    with open(path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+    creds = {label: (c["AWS_ACCESS_KEY_ID"], c["AWS_SECRET_ACCESS_KEY"], c["AWS_ENDPOINT_URL"],
+                     c.get("BUCKET_NAME", ""))
+             for label, c in sorted(payload["creds"].items())}
+    return creds, payload.get("spec", {})
 
 
 def upload_id(body):
@@ -211,8 +210,21 @@ def run_exec(creds, spec):
             if item.get("md5"):
                 extra.update(md5_header(body))
             status, text = request(who[:3], item["method"], item["path"], [tuple(q) for q in item.get("query", [])], body, extra)
-        out.append({"id": item["id"], "status": status, "body": text[:600]})
+        out.append({"id": item["id"], "status": status, "body": text[:item.get("body_limit", 600)]})
     return out
+
+
+def run_empty(creds, spec):
+    """Delete every object in a bucket (the driver never does). Returns {"deleted": n}."""
+    who, bucket, deleted = creds["k"][:3], spec["bucket"], 0
+    while True:
+        status, text = request(who, "GET", f"/{bucket}", [("list-type", "2")])
+        keys = re.findall(r"<Key>(.*?)</Key>", text)
+        if status != 200 or not keys:
+            return {"deleted": deleted, "last_status": status}
+        for key in keys:
+            request(who, "DELETE", f"/{bucket}/{key}")
+            deleted += 1
 
 
 def run_lifecycle(creds, spec):
@@ -267,13 +279,16 @@ def run_lifecycle(creds, spec):
 
 
 def main(argv):
-    mode, root = argv[1], argv[2]
-    creds = load(root)
+    mode, payload = argv[1], argv[2]
+    creds, spec = load(payload)
     if mode == "exec":
-        print("RESULT " + json.dumps(run_exec(creds, json.loads(os.environ["SPEC"]))))
+        print("RESULT " + json.dumps(run_exec(creds, spec)))
+        return 0
+    if mode == "empty":
+        print("RESULT " + json.dumps(run_empty(creds, spec)))
         return 0
     if mode == "lifecycle":
-        print("RESULT " + json.dumps(run_lifecycle(creds, json.loads(os.environ["SPEC"])), sort_keys=True))
+        print("RESULT " + json.dumps(run_lifecycle(creds, spec), sort_keys=True))
         return 0
     other_bucket = argv[3]
     owner = creds[SEEDER]

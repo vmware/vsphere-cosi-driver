@@ -5,7 +5,7 @@ import pytest
 from smoke.bucketaccess.support import oracle
 from smoke.bucketaccess.support.oracle import is_refused
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.matrix]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.permissions]
 
 WRITE_OPS = {"PutObject", "DeleteObject", "CreateMultipartUpload", "UploadPart", "AbortMultipartUpload"}
 READ_OPS = {"GetObject", "ListObjectsV2", "HeadBucket"}

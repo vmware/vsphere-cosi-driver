@@ -101,3 +101,32 @@ def expected_allowed(data, object_metadata, bucket_metadata):
 
 def expected_denied(data, object_metadata, bucket_metadata):
     return set(ALL_OPS) - expected_allowed(data, object_metadata, bucket_metadata)
+
+
+def matrix_markdown():
+    """The 63 granting combinations as a Markdown table, rendered from the oracle (used by the README)."""
+    def flag(allowed, op):
+        return op in allowed
+
+    def letters(allowed, get, put, delete):
+        text = "".join(letter if flag(allowed, op) else "-" for letter, op in (("G", get), ("P", put), ("D", delete)))
+        return text if text != "---" else "none"
+
+    header = ("| ID | objectData | objectMetadata | bucketMetadata | read data | write data | delete object "
+              "| object tags | bucket tags | operations |\n"
+              "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    rows = []
+    for combo in combinations():
+        if combo == (UNSET,) * 3:
+            continue
+        allowed = expected_allowed(*combo)
+        data, object_metadata, bucket_metadata = (MODE_NAMES[mode] or "unset" for mode in combo)
+        rows.append(
+            f"| `{combo_id(*combo)}` | {data} | {object_metadata} | {bucket_metadata} "
+            f"| {'yes' if 'GetObject' in allowed else '-'} "
+            f"| {'yes' if 'PutObject' in allowed else '-'} "
+            f"| {'yes' if 'DeleteObject' in allowed else '-'} "
+            f"| {letters(allowed, 'GetObjectTagging', 'PutObjectTagging', 'DeleteObjectTagging')} "
+            f"| {letters(allowed, 'GetBucketTagging', 'PutBucketTagging', 'DeleteBucketTagging')} "
+            f"| {len(allowed)} of {len(GRANTABLE_OPS)} |")
+    return "\n".join([header, *rows])

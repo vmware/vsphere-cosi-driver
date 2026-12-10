@@ -7,7 +7,7 @@ from smoke.bucketaccess.support.modes import ALL_RO, ALL_RW
 from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
 from smoke.bucketaccess.support.workload import DENIED, run_probe
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.scenario]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.permissions]
 
 SUCCEEDS = (
     "create_multipart", "upload_part_1", "upload_part_2", "complete_multipart", "get_assembled",

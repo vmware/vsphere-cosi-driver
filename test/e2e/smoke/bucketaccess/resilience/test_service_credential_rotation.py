@@ -9,7 +9,7 @@ from smoke.bucketaccess.support.k8s import get_custom, wait_ready
 from smoke.bucketaccess.support.modes import DATA_RW
 from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.scenario]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.resilience]
 
 BLOCKED_CHECK_SECONDS = 25  # how long a claim must stay unready while the credential is wrong
 RECOVERY_TIMEOUT = 600

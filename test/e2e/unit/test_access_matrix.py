@@ -137,3 +137,10 @@ def test_log_text_handles_bytes_and_bytes_repr():
     assert log_text("RESULT {}\n") == "RESULT {}\n"
     assert log_text(b"RESULT {}\n") == "RESULT {}\n"
     assert log_text("b'RESULT {\"a\": 1}\\n'") == 'RESULT {"a": 1}\n'
+
+
+def test_readme_matrix_table_is_the_oracle_rendered():
+    from pathlib import Path
+    readme = (Path(__file__).parents[1] / "smoke" / "bucketaccess" / "README.md").read_text()
+    start, end = readme.index("<!-- matrix:start -->"), readme.index("<!-- matrix:end -->")
+    assert readme[start + len("<!-- matrix:start -->"):end].strip() == m.matrix_markdown()

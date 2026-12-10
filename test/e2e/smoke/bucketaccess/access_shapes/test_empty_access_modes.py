@@ -9,7 +9,7 @@ import e2e_wait
 from smoke.bucketaccess.support.k8s import COSI_GROUP, COSI_VERSION, delete_custom, get_custom
 from smoke.bucketaccess.support.resources import access_body
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.matrix]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.access_shapes]
 
 
 def test_access_without_any_mode_is_refused(env, bucket_claim):

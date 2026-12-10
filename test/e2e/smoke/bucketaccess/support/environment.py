@@ -15,3 +15,4 @@ class Env:
     namespace: str  # namespace the claims, accesses and probe pods live in
     bucket_class: str
     access_class: str
+    probe_pod: str = ""  # the long-lived runner pod, created on the first probe

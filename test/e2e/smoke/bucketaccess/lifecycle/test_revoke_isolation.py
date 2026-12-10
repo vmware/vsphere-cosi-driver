@@ -9,7 +9,7 @@ from smoke.bucketaccess.support.workload import (
     DENIED, delete_object, get_object, put_object, run_probe, statuses,
 )
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.scenario]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.lifecycle]
 
 
 def test_revoked_key_stops_and_the_others_keep_working(env):

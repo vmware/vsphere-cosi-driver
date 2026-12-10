@@ -15,7 +15,7 @@ from smoke.bucketaccess.support.resources import access_body, temporary_claim
 from smoke.bucketaccess.support.workload import DENIED, delete_object, put_object, run_probe, statuses
 
 pytestmark = [
-    pytest.mark.bucketaccess, pytest.mark.scenario,
+    pytest.mark.bucketaccess, pytest.mark.lifecycle,
     pytest.mark.skipif(not os.environ.get("COSI_SMOKE_SCALE"),
                        reason="set COSI_SMOKE_SCALE=<accesses> to run the scale scenario"),
 ]

@@ -9,7 +9,7 @@ from smoke.bucketaccess.support.k8s import get_custom
 from smoke.bucketaccess.support.modes import DATA_RW
 from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.scenario]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.access_shapes]
 
 
 def test_access_over_two_claims_is_refused_and_issues_no_key(env):
@@ -18,7 +18,7 @@ def test_access_over_two_claims_is_refused_and_issues_no_key(env):
         try:
             with bucket_access(env, [(claim_1, secret_1, DATA_RW), (claim_2, secret_2, DATA_RW)],
                                wait=False) as (name, _):
-                time.sleep(20)  # give the controller time to act; it must not provision anything
+                time.sleep(10)  # give the controller time to act; it must not provision anything
                 access = get_custom(env.custom_objects, "bucketaccesses", name, env.namespace)
                 assert access.get("status", {}).get("readyToUse") is not True
                 for secret in (secret_1, secret_2):

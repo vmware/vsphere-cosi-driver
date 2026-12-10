@@ -11,7 +11,7 @@ from smoke.bucketaccess.support.workload import (
     DENIED, delete_object, get_object, list_objects, put_object, run_probe, statuses,
 )
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.scenario]
+pytestmark = [pytest.mark.bucketaccess, pytest.mark.access_shapes]
 
 
 def test_each_bucket_gets_its_own_modes(env, multi_access_class):
