@@ -17,6 +17,7 @@ bucketaccess/
   lifecycle/        create, revoke, delete
   resilience/       driver restart, credential rotation
   isolation/        which namespace and store may use which bucket
+  provisioning/     bucket creation, deletion and cleanup
   support/
     oracle.py       independent model of what each accessModes combination may do
     s3_probe.py     the in-pod workload (standard library only, SigV4)
@@ -30,7 +31,7 @@ bucketaccess/
 ```
 
 Each folder has a marker of the same name (`permissions`, `access_shapes`, `lifecycle`,
-`resilience`, `isolation`), and everything has `bucketaccess`.
+`resilience`, `isolation`, `provisioning`), and everything has `bucketaccess`.
 
 ```bash
 # everything (63 users)
@@ -206,6 +207,13 @@ drift from what the tests expect.
 | `test_driver_restart.py` | One driver restart, observed by five tests: issued keys stay, what each key can do stays, a policy weakened behind the driver's back is restored, and all 63 matrix keys and results are unchanged |
 | `test_service_credential_rotation.py` | A wrong driver service credential blocks provisioning; restoring it recovers without a restart |
 
+### provisioning/
+
+| File | What it proves |
+| --- | --- |
+| `test_claim_deletion.py` | Deleting a claim waits for its accesses; the bucket and keys work until the access is gone; then everything is removed (xfail on the controller stall below) |
+| `test_bucket_cleanup_without_policy.py` | A claim and its bucket are deleted when the ObjectStoreAccessPolicy is removed or narrowed |
+
 ### isolation/
 
 | File | What it proves |
@@ -214,8 +222,9 @@ drift from what the tests expect.
 | `test_access_policy_enforcement.py` | The policy exists and is used: a claim and an access succeed when it allows the store, and are refused with `PermissionDenied` when it excludes the store or is missing; a refused access is granted once the policy is restored; an existing access can still be revoked without the policy |
 
 Scope: access, permissions, S3 behavior, credentials (Secrets), the ObjectStoreAccessPolicy and
-backend behavior. Bucket provisioning (claim and bucket deletion, static buckets, deletion policy,
-namespace teardown) is tested with the bucket tests in PR #18, so there is no claim-deletion test here.
+backend behavior, plus the bucket provisioning checks in `provisioning/` (claim and bucket deletion,
+cleanup without a policy). Static buckets, deletion policy and namespace teardown are covered by the
+Retain tests under `smoke/crs/`.
 
 Not covered here: a driver started without a needed `svc-cosi` permission needs the
 account root key (not available to the suite), and a multi-replica driver.
@@ -224,7 +233,7 @@ account root key (not available to the suite), and a multi-replica driver.
 
 - `GetBucketAcl`, `PutBucketAcl` and `PutBucketVersioning` return 405 (not implemented); the oracle counts 403, 405 and 501 as refused.
 - Bucket tag values are stricter than object tag values: `&` is rejected with 400, and non-ASCII, `+` and `=` also failed in the lifecycle test, so it uses a plain bucket tag value.
-- The COSI controller can leave a BucketClaim terminating after its BucketAccess is deleted (`issue-cosi-controller-claim-stuck-terminating`); only a controller restart clears it. `support/sweep.py` restarts the controller when that blocks cleanup of a leftover claim.
+- The COSI controller can leave a BucketClaim terminating after its BucketAccess is deleted (`issue-cosi-controller-claim-stuck-terminating`); only a controller restart clears it. `provisioning/test_claim_deletion.py` restarts the controller and reports xfail; `support/sweep.py` restarts it when that blocks cleanup of a leftover claim.
 - Restarting `cosi-controller` with a rolling update deadlocks (host network, fixed ports, `maxUnavailable: 0`), so `restart_cosi_controller` deletes the pod instead.
 
 ## Cleanup rule
