@@ -211,7 +211,7 @@ drift from what the tests expect.
 | File | What it proves |
 | --- | --- |
 | `test_cross_namespace.py` | Keys from two namespaces on one store reach only their own bucket |
-| `test_objectstore_access_policy.py` | The policy exists and is used: a claim and an access succeed when it allows the store, and are refused with `PermissionDenied` when it excludes the store or is missing; a refused access is granted once the policy is restored; an existing access can still be revoked without the policy |
+| `test_access_policy_enforcement.py` | The policy exists and is used: a claim and an access succeed when it allows the store, and are refused with `PermissionDenied` when it excludes the store or is missing; a refused access is granted once the policy is restored; an existing access can still be revoked without the policy |
 
 Scope: access, permissions, S3 behavior, credentials (Secrets), the ObjectStoreAccessPolicy and
 backend behavior. Bucket provisioning (claim and bucket deletion, static buckets, deletion policy,
