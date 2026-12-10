@@ -92,7 +92,7 @@ func (s *ProvisionerServer) DriverCreateBucket(
 // Dynamic bucket authorization is enforced during Generate/Create/Grant, while
 // static buckets have no COSI Bucket object to authorize against.
 //
-// TODO: Validate the wildcard s3:ListBucket permission against VBOSS and narrow
+// TODO: Validate the wildcard s3:ListBucket permission against the object store and narrow
 // it if static-bucket existence can be checked without exposing every bucket.
 func (s *ProvisionerServer) DriverGetBucket(
 	ctx context.Context,

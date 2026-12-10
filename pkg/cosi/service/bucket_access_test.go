@@ -175,8 +175,6 @@ func TestGrantRepeatReturnsStoredKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Someone edits the policy outside COSI.
-	f.be.users[testUser].policy = "tampered"
 	f.be.calls = nil
 
 	second, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest(cosi.AccessMode_READ_WRITE))
@@ -190,11 +188,38 @@ func TestGrantRepeatReturnsStoredKey(t *testing.T) {
 	if f.be.count("CreateAccessKey") != 0 || f.be.count("CreateUser") != 0 {
 		t.Errorf("a repeat grant must not mint anything: %v", f.be.calls)
 	}
-	if f.be.users[testUser].policy == "tampered" {
-		t.Error("a repeat grant must put the policy back")
+	if f.be.count("PutUserPolicy") != 0 {
+		t.Errorf("an unchanged repeat grant must not rewrite the policy: %v", f.be.calls)
+	}
+	if f.be.policyGets != 1 {
+		t.Errorf("a repeat grant must compare the existing policy once, got %d reads", f.be.policyGets)
+	}
+	if f.be.probes != 2 {
+		t.Errorf("a repeat grant must preserve credential probing, got %d probes", f.be.probes)
 	}
 	if len(f.be.users[testUser].keys) != 1 {
 		t.Errorf("want exactly one key, got %d", len(f.be.users[testUser].keys))
+	}
+}
+
+func TestGrantRepeatRestoresChangedPolicy(t *testing.T) {
+	f := newFixture()
+	if _, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest(cosi.AccessMode_READ_WRITE)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Someone edits the policy outside COSI.
+	f.be.users[testUser].policy = "tampered"
+	f.be.calls = nil
+
+	if _, err := f.srv.DriverGrantBucketAccess(context.Background(), grantRequest(cosi.AccessMode_READ_WRITE)); err != nil {
+		t.Fatal(err)
+	}
+	if f.be.count("PutUserPolicy") != 1 {
+		t.Errorf("a changed repeat grant must restore the policy: %v", f.be.calls)
+	}
+	if f.be.users[testUser].policy == "tampered" {
+		t.Error("the changed policy was not restored")
 	}
 }
 
@@ -420,7 +445,9 @@ func TestRevoke(t *testing.T) {
 	}
 	f.be.calls = nil
 
-	if _, err := f.srv.DriverRevokeBucketAccess(context.Background(), revokeRequest()); err != nil {
+	revoke := revokeRequest()
+	revoke.Parameters["quota"] = "100Gi"
+	if _, err := f.srv.DriverRevokeBucketAccess(context.Background(), revoke); err != nil {
 		t.Fatal(err)
 	}
 	// The user goes last.
@@ -532,11 +559,18 @@ func TestRevokeRejectsBadRequests(t *testing.T) {
 
 func TestKeyedMutexSerializesPerKey(t *testing.T) {
 	var k keyedMutex
-	unlock := k.lock("a")
+	unlock, err := k.lockContext(context.Background(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
 	acquired := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
-		release := k.lock("a")
+		release, err := k.lockContext(context.Background(), "a")
+		if err != nil {
+			close(done)
+			return
+		}
 		close(acquired)
 		release()
 		close(done)
@@ -559,5 +593,53 @@ func TestKeyedMutexSerializesPerKey(t *testing.T) {
 	}
 	if len(k.locks) != 0 {
 		t.Errorf("locks must be cleaned up, %d left", len(k.locks))
+	}
+}
+
+func TestKeyedMutexCanceledWaiterDoesNotBlockFutureAcquisition(t *testing.T) {
+	var k keyedMutex
+	unlock, err := k.lockContext(context.Background(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, err := k.lockContext(ctx, "a")
+		waiterErr <- err
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-waiterErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled waiter error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled waiter did not return")
+	}
+
+	unlock()
+	acquired, err := k.lockContext(context.Background(), "a")
+	if err != nil {
+		t.Fatalf("future acquisition failed after canceled waiter: %v", err)
+	}
+	acquired()
+	if len(k.locks) != 0 {
+		t.Errorf("locks must be cleaned up, %d left", len(k.locks))
+	}
+}
+
+func TestSamePolicyIgnoresOrderAndResourceShape(t *testing.T) {
+	a := `{"Version":"2012-10-17","Statement":[{"Sid":"S0","Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::b/*"}]}`
+	b := `{"Statement":[{"Resource":["arn:aws:s3:::b/*"],"Effect":"Allow","Sid":"S0","Action":["s3:PutObject","s3:GetObject"]}],"Version":"2012-10-17"}`
+	if !samePolicy(a, b) {
+		t.Error("equivalent documents must compare equal")
+	}
+	c := `{"Version":"2012-10-17","Statement":[{"Sid":"S0","Effect":"Allow","Action":["s3:GetObject"],"Resource":"arn:aws:s3:::b/*"}]}`
+	if samePolicy(a, c) {
+		t.Error("different actions must compare different")
 	}
 }

@@ -1,6 +1,7 @@
 """Reusable Supervisor fixtures for the COSI smoke scenarios."""
 
 import base64
+import hashlib
 import json
 import os
 import shlex
@@ -33,6 +34,7 @@ REGION = "us-east-1"
 BOOTSTRAP_POD_DEADLINE_SECONDS = 24 * 60 * 60
 CONSUMER_USER_ID = 65534
 ADMIN_MODULE_PATH = Path(__file__).with_name("cosi_admin.py")
+SERVICE_SECRET_HASH_LENGTH = 12
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,12 @@ class PodExecResult:
     stdout: str
     stderr: str
     returncode: Any
+
+
+def _service_secret_name(namespace, name):
+    """The collision-safe Secret name the driver reads (see store/secret_resolver.go)."""
+    digest = hashlib.sha256(f"{namespace}/{name}".encode()).hexdigest()
+    return f"{SERVICE_SECRET_PREFIX}{namespace}-{name}-{digest[:SERVICE_SECRET_HASH_LENGTH]}"
 
 
 def _env_int(name, default):
@@ -534,7 +542,7 @@ def smoke(cfg, request):
         objectstore_name=objectstore_name,
         objectstore_namespace=objectstore_namespace,
         objectstore_ref=f"{objectstore_namespace}/{objectstore_name}",
-        service_secret=f"svc-cosi-{objectstore_namespace}-{objectstore_name}",
+        service_secret=_service_secret_name(objectstore_namespace, objectstore_name),
         driver_name=cfg.driver.name,
         consumer_image=os.environ.get("COSI_CONSUMER_IMAGE", "amazon/aws-cli:2.27.41"),
         bootstrap_image=os.environ.get("COSI_BOOTSTRAP_IMAGE", "python:3.12-slim"),

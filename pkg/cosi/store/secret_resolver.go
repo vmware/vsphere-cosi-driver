@@ -18,24 +18,34 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
-// ServiceSecretResolver selects svc-cosi-<objectstore-namespace>-<objectstore-name>
-// from the driver's namespace.
+const (
+	serviceSecretHashLength = 12
+	serviceSecretMaxLength  = 63
+)
+
+// ServiceSecretResolver selects the collision-safe service Secret for an
+// ObjectStore from the driver's namespace.
 type ServiceSecretResolver struct {
 	secrets SecretClient
 }
 
 // NewServiceSecretResolver returns a resolver for Secrets named
-// svc-cosi-<objectstore-namespace>-<objectstore-name> in the driver's namespace.
+// svc-cosi-<objectstore-namespace>-<objectstore-name>-<hash> in the driver's
+// namespace.
 func NewServiceSecretResolver(secrets SecretClient) ServiceResolver {
 	return &ServiceSecretResolver{secrets: secrets}
 }
@@ -114,9 +124,14 @@ func parseObjectStoreRef(ref string) (string, string, error) {
 }
 
 func serviceSecretName(objectStoreNamespace, objectStoreName string) (string, error) {
-	name := cositypes.ServiceSecretPrefix + "-" + objectStoreNamespace + "-" + objectStoreName
-	if len(name) > 63 {
-		return "", fmt.Errorf("ObjectStore reference %q/%q is too long for Secret convention %q", objectStoreNamespace, objectStoreName, name)
+	base := cositypes.ServiceSecretPrefix + "-" + objectStoreNamespace + "-" + objectStoreName
+	digest := sha256.Sum256([]byte(objectStoreNamespace + "/" + objectStoreName))
+	hash := hex.EncodeToString(digest[:])[:serviceSecretHashLength]
+	name := base + "-" + hash
+	if len(name) > serviceSecretMaxLength {
+		return "", status.Errorf(codes.InvalidArgument,
+			"ObjectStore reference %q/%q produces service Secret name %q longer than %d characters",
+			objectStoreNamespace, objectStoreName, name, serviceSecretMaxLength)
 	}
 	return name, nil
 }

@@ -17,12 +17,16 @@ limitations under the License.
 package backend
 
 import (
+	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -32,11 +36,31 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
 const requestTimeout = 30 * time.Second
+
+type operation string
+
+const (
+	operationCreateBucket     operation = "CreateBucket"
+	operationHeadBucket       operation = "HeadBucket"
+	operationDeleteBucket     operation = "DeleteBucket"
+	operationCreateUser       operation = "CreateUser"
+	operationDeleteUser       operation = "DeleteUser"
+	operationGetUserPolicy    operation = "GetUserPolicy"
+	operationPutUserPolicy    operation = "PutUserPolicy"
+	operationDeleteUserPolicy operation = "DeleteUserPolicy"
+	operationListAccessKeys   operation = "ListAccessKeys"
+	operationCreateAccessKey  operation = "CreateAccessKey"
+	operationDeleteAccessKey  operation = "DeleteAccessKey"
+	operationListObjects      operation = "ListObjectsV2"
+)
 
 type awsBackend struct {
 	cfg  *store.ServiceConfig
@@ -47,12 +71,20 @@ type awsBackend struct {
 
 type provider struct {
 	resolver store.ServiceResolver
+	mu       sync.Mutex
+	backends map[string]cachedBackend
 }
 
-// NewProvider returns a Provider that builds an SDK-backed ObjectStoreBackend from the svc-cosi
-// credential on every call, so a rotated key is picked up at once.
+type cachedBackend struct {
+	backend *awsBackend
+}
+
+// NewProvider returns a Provider that caches one SDK-backed ObjectStoreBackend per
+// ObjectStore. The cache is replaced when the resolved svc-cosi credential or
+// endpoint configuration changes, so rotation is picked up without rebuilding an
+// SDK client for every RPC.
 func NewProvider(resolver store.ServiceResolver) Provider {
-	return &provider{resolver: resolver}
+	return &provider{resolver: resolver, backends: make(map[string]cachedBackend)}
 }
 
 func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]string) (ObjectStoreBackend, error) {
@@ -60,7 +92,49 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	if err != nil {
 		return nil, err
 	}
-	return NewObjectStoreBackend(cfg)
+	key := parameters[cositypes.ParameterObjectStore]
+
+	p.mu.Lock()
+	cached, ok := p.backends[key]
+	if ok && sameServiceConfig(cached.backend.cfg, cfg) {
+		p.mu.Unlock()
+		return cached.backend, nil
+	}
+	p.mu.Unlock()
+
+	backendInterface, err := NewObjectStoreBackend(cfg)
+	if err != nil {
+		return nil, err
+	}
+	backend, ok := backendInterface.(*awsBackend)
+	if !ok {
+		return backendInterface, nil
+	}
+
+	p.mu.Lock()
+	// Another request may have populated the cache while this backend was being
+	// constructed. Reuse that client and close the unused transport's idle conns.
+	if cached, ok := p.backends[key]; ok && sameServiceConfig(cached.backend.cfg, cfg) {
+		p.mu.Unlock()
+		backend.closeIdleConnections()
+		return cached.backend, nil
+	}
+	old := p.backends[key]
+	p.backends[key] = cachedBackend{backend: backend}
+	p.mu.Unlock()
+	if old.backend != nil {
+		old.backend.closeIdleConnections()
+	}
+	return backend, nil
+}
+
+// sameServiceConfig reports whether two resolved credentials are identical, so a
+// rotated key, endpoint or CA replaces the cached client. The secret is compared
+// in constant time and never hashed or logged.
+func sameServiceConfig(a, b *store.ServiceConfig) bool {
+	return subtle.ConstantTimeCompare([]byte(a.SecretKey), []byte(b.SecretKey)) == 1 &&
+		a.AccessKey == b.AccessKey && a.IAMEndpoint == b.IAMEndpoint &&
+		a.S3Endpoint == b.S3Endpoint && a.Region == b.Region && bytes.Equal(a.CA, b.CA)
 }
 
 // NewObjectStoreBackend builds an ObjectStoreBackend for the given svc-cosi credential.
@@ -75,6 +149,12 @@ func NewObjectStoreBackend(cfg *store.ServiceConfig) (ObjectStoreBackend, error)
 	})
 	b.s3 = b.newS3(cfg.AccessKey, cfg.SecretKey)
 	return b, nil
+}
+
+func (b *awsBackend) closeIdleConnections() {
+	if b.http != nil {
+		b.http.CloseIdleConnections()
+	}
 }
 
 func newHTTPClient(ca []byte) (*http.Client, error) {
@@ -132,12 +212,12 @@ func (b *awsBackend) CreateBucket(ctx context.Context, bucket string) error {
 			return nil
 		}
 	}
-	return classify(err)
+	return classify(operationCreateBucket, err)
 }
 
 func (b *awsBackend) DeleteBucket(ctx context.Context, bucket string) error {
 	_, err := b.s3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(bucket)})
-	return classify(err)
+	return classify(operationDeleteBucket, err)
 }
 
 func (b *awsBackend) BucketExists(ctx context.Context, bucket string) (bool, error) {
@@ -145,20 +225,39 @@ func (b *awsBackend) BucketExists(ctx context.Context, bucket string) (bool, err
 	if err == nil {
 		return true, nil
 	}
-	if errors.Is(classify(err), ErrNotFound) {
+	classified := classify(operationHeadBucket, err)
+	if errors.Is(classified, ErrNotFound) {
 		return false, nil
 	}
-	return false, classify(err)
+	return false, classified
 }
 
 func (b *awsBackend) CreateUser(ctx context.Context, user string) error {
 	_, err := b.iam.CreateUser(ctx, &iam.CreateUserInput{UserName: aws.String(user)})
-	return classify(err)
+	return classify(operationCreateUser, err)
 }
 
 func (b *awsBackend) DeleteUser(ctx context.Context, user string) error {
 	_, err := b.iam.DeleteUser(ctx, &iam.DeleteUserInput{UserName: aws.String(user)})
-	return classify(err)
+	return classify(operationDeleteUser, err)
+}
+
+func (b *awsBackend) GetUserPolicy(ctx context.Context, user, policyName string) (string, error) {
+	out, err := b.iam.GetUserPolicy(ctx, &iam.GetUserPolicyInput{
+		UserName:   aws.String(user),
+		PolicyName: aws.String(policyName),
+	})
+	if err != nil {
+		return "", classify(operationGetUserPolicy, err)
+	}
+	if out.PolicyDocument == nil {
+		return "", fmt.Errorf("GetUserPolicy returned no policy document: %w", ErrInvalidDocument)
+	}
+	document, err := url.QueryUnescape(aws.ToString(out.PolicyDocument))
+	if err != nil {
+		return "", fmt.Errorf("decode GetUserPolicy document: %v: %w", err, ErrInvalidDocument)
+	}
+	return document, nil
 }
 
 func (b *awsBackend) PutUserPolicy(ctx context.Context, user, policyName, document string) error {
@@ -167,7 +266,7 @@ func (b *awsBackend) PutUserPolicy(ctx context.Context, user, policyName, docume
 		PolicyName:     aws.String(policyName),
 		PolicyDocument: aws.String(document),
 	})
-	return classify(err)
+	return classify(operationPutUserPolicy, err)
 }
 
 func (b *awsBackend) DeleteUserPolicy(ctx context.Context, user, policyName string) error {
@@ -175,13 +274,13 @@ func (b *awsBackend) DeleteUserPolicy(ctx context.Context, user, policyName stri
 		UserName:   aws.String(user),
 		PolicyName: aws.String(policyName),
 	})
-	return classify(err)
+	return classify(operationDeleteUserPolicy, err)
 }
 
 func (b *awsBackend) ListAccessKeys(ctx context.Context, user string) ([]string, error) {
 	out, err := b.iam.ListAccessKeys(ctx, &iam.ListAccessKeysInput{UserName: aws.String(user)})
 	if err != nil {
-		return nil, classify(err)
+		return nil, classify(operationListAccessKeys, err)
 	}
 	ids := make([]string, 0, len(out.AccessKeyMetadata))
 	for _, key := range out.AccessKeyMetadata {
@@ -193,7 +292,7 @@ func (b *awsBackend) ListAccessKeys(ctx context.Context, user string) ([]string,
 func (b *awsBackend) CreateAccessKey(ctx context.Context, user string) (store.Credential, error) {
 	out, err := b.iam.CreateAccessKey(ctx, &iam.CreateAccessKeyInput{UserName: aws.String(user)})
 	if err != nil {
-		return store.Credential{}, classify(err)
+		return store.Credential{}, classify(operationCreateAccessKey, err)
 	}
 	if out.AccessKey == nil || out.AccessKey.AccessKeyId == nil || out.AccessKey.SecretAccessKey == nil {
 		return store.Credential{}, errors.New("CreateAccessKey returned no key")
@@ -209,7 +308,7 @@ func (b *awsBackend) DeleteAccessKey(ctx context.Context, user, accessKeyID stri
 		UserName:    aws.String(user),
 		AccessKeyId: aws.String(accessKeyID),
 	})
-	return classify(err)
+	return classify(operationDeleteAccessKey, err)
 }
 
 // Probe lists instead of using HeadBucket: a HEAD reply has no body, so a key the store
@@ -220,7 +319,7 @@ func (b *awsBackend) Probe(ctx context.Context, credential store.Credential, buc
 		Bucket:  aws.String(bucket),
 		MaxKeys: aws.Int32(1),
 	})
-	return classify(err)
+	return classify(operationListObjects, err)
 }
 
 func code(err error) string {
@@ -231,11 +330,20 @@ func code(err error) string {
 	return ""
 }
 
-// classify maps an SDK error to one of the package errors. The original message is
-// kept. Unrecognized errors come back unchanged and count as retryable.
-func classify(err error) error {
+// classify maps an SDK error to one of the backend or gRPC package errors. The
+// original message is kept. Unrecognized errors come back unchanged and count
+// as retryable. The operation is significant for response errors without an API
+// error code: a code-less HTTP 404 is meaningful for HeadBucket, but is not
+// evidence that a Delete or IAM operation succeeded.
+func classify(op operation, err error) error {
 	if err == nil {
 		return nil
+	}
+	if httpStatusCode(err) == http.StatusNotFound && isCodeLessNotFound(err) {
+		if op != operationHeadBucket {
+			return err
+		}
+		return fmt.Errorf("%w: %s", ErrNotFound, err.Error())
 	}
 	var sentinel error
 	switch code(err) {
@@ -253,6 +361,13 @@ func classify(err error) error {
 		sentinel = ErrAccessDenied
 	case "InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidClientTokenId", "AuthorizationHeaderMalformed":
 		sentinel = ErrBadCredentials
+	case "InvalidArgument", "InvalidBucketName", "InvalidInput", "InvalidLocationConstraint",
+		"InvalidRequest", "MalformedPolicyDocument", "MalformedXML", "ValidationError":
+		return status.Errorf(codes.InvalidArgument, "%s rejected by object store: %v", op, err)
+	case "DeleteConflict":
+		return status.Errorf(codes.FailedPrecondition, "%s rejected by object store: %v", op, err)
+	case "RequestTimeTooSkewed":
+		return status.Errorf(codes.Unavailable, "%s rejected because the object-store request time is too skewed: %v", op, err)
 	default:
 		switch httpStatusCode(err) {
 		case 403:
@@ -264,6 +379,17 @@ func classify(err error) error {
 		}
 	}
 	return fmt.Errorf("%w: %s", sentinel, err.Error())
+}
+
+// The S3 SDK derives NotFound/Not Found from a bare HTTP 404 when the response
+// contains no S3 error XML. Treat that pair as code-less too; otherwise a load
+// balancer's HTML 404 can be mistaken for an idempotent delete success.
+func isCodeLessNotFound(err error) bool {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return true
+	}
+	return apiErr.ErrorCode() == "NotFound" && apiErr.ErrorMessage() == http.StatusText(http.StatusNotFound)
 }
 
 func httpStatusCode(err error) int {

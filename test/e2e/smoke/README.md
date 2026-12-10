@@ -8,7 +8,7 @@ The layout follows the resource boundary directly:
 ```text
 smoke/
 ├── conftest.py       # shared Supervisor fixtures and lifecycle helpers
-├── cosi_admin.py     # standalone admin API bootstrap module copied into the pod
+├── cosi_admin.py     # admin API bootstrap copied into the pod: creates the account root user, then the non-root svc-cosi service user (scoped policy); only that key is handed to the driver
 ├── consumer_pod/     # consumer-pod Secret-mount smoke assertion
 └── crs/              # resource-specific smoke assertions
 ```
@@ -44,3 +44,6 @@ pytest test/e2e/unit -m unit
 The bootstrap CLI never prints access or secret keys. It publishes them to a short-lived Secret
 through the pod ServiceAccount; the fixture reads and deletes that handoff before creating the
 driver Secret.
+
+The BucketAccess access matrix (every mode combination exercised with a real S3 workload) lives in
+`bucketaccess/`; see `bucketaccess/README.md`.

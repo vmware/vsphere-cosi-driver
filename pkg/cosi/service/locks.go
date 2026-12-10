@@ -16,7 +16,10 @@ limitations under the License.
 
 package service
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // TODO(G3): replace this process-local mutex with distributed coordination (for
 // example, a Kubernetes Lease or transactional Secret state) before relying on
@@ -30,32 +33,62 @@ type keyedMutex struct {
 }
 
 type keyedEntry struct {
-	mu   sync.Mutex
+	gate chan struct{}
 	refs int
 }
 
-// lock blocks until the key is free and returns the function that releases it.
-func (k *keyedMutex) lock(key string) (unlock func()) {
+// lockContext waits until the key is free or ctx is canceled. It returns the
+// function that releases the key after a successful acquisition.
+func (k *keyedMutex) lockContext(ctx context.Context, key string) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	k.mu.Lock()
 	if k.locks == nil {
 		k.locks = map[string]*keyedEntry{}
 	}
 	entry, ok := k.locks[key]
 	if !ok {
-		entry = &keyedEntry{}
+		entry = &keyedEntry{gate: make(chan struct{}, 1)}
+		entry.gate <- struct{}{}
 		k.locks[key] = entry
 	}
 	entry.refs++
 	k.mu.Unlock()
 
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		k.mu.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(k.locks, key)
+	select {
+	case <-ctx.Done():
+		k.release(key, entry)
+		return nil, ctx.Err()
+	case <-entry.gate:
+		if err := ctx.Err(); err != nil {
+			entry.gate <- struct{}{}
+			k.release(key, entry)
+			return nil, err
 		}
-		k.mu.Unlock()
+		return func() {
+			entry.gate <- struct{}{}
+			k.release(key, entry)
+		}, nil
 	}
+}
+
+// lock is retained for callers whose operation has no request context. New
+// request paths should use lockContext so cancellation can release waiters.
+func (k *keyedMutex) lock(key string) (unlock func()) {
+	unlock, err := k.lockContext(context.Background(), key)
+	if err != nil {
+		panic(err)
+	}
+	return unlock
+}
+
+func (k *keyedMutex) release(key string, entry *keyedEntry) {
+	k.mu.Lock()
+	entry.refs--
+	if entry.refs == 0 && k.locks[key] == entry {
+		delete(k.locks, key)
+	}
+	k.mu.Unlock()
 }

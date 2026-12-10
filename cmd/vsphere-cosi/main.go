@@ -85,7 +85,7 @@ func newProvisioner(ctx context.Context, log *zap.SugaredLogger) (cosi.Provision
 	resolver := store.NewServiceSecretResolver(secrets)
 
 	log.Infow("resolving service Secrets", "namespace", namespace,
-		"secret_name_pattern", "svc-cosi-<objectstore-namespace>-<objectstore-name>")
+		"secret_name_pattern", "svc-cosi-<objectstore-namespace>-<objectstore-name>-<hash>")
 	return service.NewProvisionerServer(
 		log,
 		backend.NewProvider(resolver),

@@ -18,8 +18,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
+	"sort"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -61,9 +64,15 @@ func (s *ProvisionerServer) ensureCredential(
 					return nil, fail(err)
 				}
 			}
-			// Repeat grant: keep the key, put the policy back in case someone edited it.
-			if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
+			// Repeat grant: keep the key and repair the policy only when it changed.
+			existing, err := be.GetUserPolicy(ctx, user, cositypes.AccessPolicyName)
+			if err != nil && !errors.Is(err, backend.ErrNotFound) && !errors.Is(err, backend.ErrInvalidDocument) {
 				return nil, fail(err)
+			}
+			if err != nil || !samePolicy(existing, document) {
+				if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
+					return nil, fail(err)
+				}
 			}
 			return stored, nil
 		case err != nil && !errors.Is(err, backend.ErrNotFound):
@@ -214,7 +223,10 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	}
 	fingerprint := grantFingerprint(req, accesses)
 
-	unlock := s.locks.lock("user/" + user)
+	unlock, err := s.locks.lockContext(ctx, "user/"+user)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
@@ -273,7 +285,7 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	if req.GetAuthenticationType().GetType() != cosi.AuthenticationType_KEY {
 		return nil, invalid("authentication type %q is not supported, use Key", req.GetAuthenticationType().GetType())
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	// Validate the recorded bucket IDs, but do not re-authorize them. A policy may
@@ -282,7 +294,10 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 		return nil, err
 	}
 
-	unlock := s.locks.lock("user/" + user)
+	unlock, err := s.locks.lockContext(ctx, "user/"+user)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
@@ -312,4 +327,54 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	}
 	s.log.Infow("revoked bucket access", "user", user)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil
+}
+
+// samePolicy compares two policy documents by meaning: whitespace, key order,
+// action order and string-versus-list Resource differences are ignored, so a
+// normalized document from the object store does not cause needless rewrites.
+func samePolicy(a, b string) bool {
+	x, okA := normalizePolicy(a)
+	y, okB := normalizePolicy(b)
+	if !okA || !okB {
+		return a == b
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+type policyStatement struct {
+	Sid      string `json:"Sid"`
+	Effect   string `json:"Effect"`
+	Action   any    `json:"Action"`
+	Resource any    `json:"Resource"`
+}
+
+func normalizePolicy(raw string) ([]policyStatement, bool) {
+	var doc struct {
+		Statement []policyStatement `json:"Statement"`
+	}
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return nil, false
+	}
+	for i := range doc.Statement {
+		doc.Statement[i].Action = sortedStrings(doc.Statement[i].Action)
+		doc.Statement[i].Resource = sortedStrings(doc.Statement[i].Resource)
+	}
+	sort.Slice(doc.Statement, func(i, j int) bool { return doc.Statement[i].Sid < doc.Statement[j].Sid })
+	return doc.Statement, true
+}
+
+func sortedStrings(v any) []string {
+	var out []string
+	switch t := v.(type) {
+	case string:
+		out = []string{t}
+	case []any:
+		for _, e := range t {
+			if str, ok := e.(string); ok {
+				out = append(out, str)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }

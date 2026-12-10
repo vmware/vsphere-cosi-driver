@@ -44,7 +44,7 @@ const (
 	CredentialSecretPrefix = "cosi-cred-"
 
 	// ParameterObjectStore names the ObjectStore (namespace/name); the reference
-	// selects svc-cosi-<namespace>-<name> in the driver's namespace.
+	// selects svc-cosi-<namespace>-<name>-<hash> in the driver's namespace.
 	ParameterObjectStore = "objectStore"
 
 	// ObjectStoreAccessPolicyGroup identifies the vSphere COSI policy API.
