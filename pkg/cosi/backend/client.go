@@ -73,7 +73,14 @@ type awsBackend struct {
 type provider struct {
 	resolver store.ServiceResolver
 	mu       sync.Mutex
-	backends map[string]cachedBackend
+	backends map[backendKey]cachedBackend
+}
+
+// backendKey identifies a cached backend. The project selects a different
+// credential on the same ObjectStore, so it is part of the key.
+type backendKey struct {
+	objectStore string
+	project     string
 }
 
 type cachedBackend struct {
@@ -85,7 +92,7 @@ type cachedBackend struct {
 // endpoint configuration changes, so rotation is picked up without rebuilding an
 // SDK client for every RPC.
 func NewProvider(resolver store.ServiceResolver) Provider {
-	return &provider{resolver: resolver, backends: make(map[string]cachedBackend)}
+	return &provider{resolver: resolver, backends: make(map[backendKey]cachedBackend)}
 }
 
 func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]string) (ObjectStoreBackend, error) {
@@ -93,8 +100,10 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	if err != nil {
 		return nil, err
 	}
-	// The project selects a different credential on the same store.
-	key := parameters[cositypes.ParameterObjectStore] + "|" + strings.TrimSpace(parameters[cositypes.ParameterProject])
+	key := backendKey{
+		objectStore: strings.TrimSpace(parameters[cositypes.ParameterObjectStore]),
+		project:     strings.TrimSpace(parameters[cositypes.ParameterProject]),
+	}
 
 	p.mu.Lock()
 	cached, ok := p.backends[key]

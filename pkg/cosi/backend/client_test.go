@@ -125,6 +125,17 @@ func TestProviderKeepsOneBackendPerStoreAndProject(t *testing.T) {
 	if get(" proj-a ") != a {
 		t.Fatal("a project with surrounding spaces is cached apart from the trimmed one")
 	}
+
+	spaced, err := provider.ForObjectStore(context.Background(), map[string]string{
+		cositypes.ParameterObjectStore: " rapid/os ",
+		cositypes.ParameterProject:     "proj-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spaced != a {
+		t.Fatal("an ObjectStore with surrounding spaces is cached apart from the trimmed one")
+	}
 }
 
 func newTestBackend(t *testing.T, handler http.Handler) (*awsBackend, func()) {
