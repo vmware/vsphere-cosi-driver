@@ -643,3 +643,12 @@ func TestSamePolicyIgnoresOrderAndResourceShape(t *testing.T) {
 		t.Error("different actions must compare different")
 	}
 }
+
+func TestSamePolicyFailsClosedForUnknownStatementFields(t *testing.T) {
+	want := `{"Version":"2012-10-17","Statement":[{"Sid":"S0","Effect":"Allow","Action":["s3:GetObject"],"Resource":"arn:aws:s3:::b/*"}]}`
+	withCondition := `{"Version":"2012-10-17","Statement":[{"Sid":"S0","Effect":"Allow","Action":["s3:GetObject"],"Resource":"arn:aws:s3:::b/*","Condition":{"StringEquals":{"s3:prefix":"private/"}}}]}`
+	withNotAction := `{"Version":"2012-10-17","Statement":[{"Sid":"S0","Effect":"Allow","NotAction":["s3:DeleteObject"],"Resource":"arn:aws:s3:::b/*"}]}`
+	if samePolicy(want, withCondition) || samePolicy(want, withNotAction) {
+		t.Fatal("unknown policy statement fields must force a policy rewrite")
+	}
+}

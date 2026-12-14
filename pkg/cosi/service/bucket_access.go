@@ -336,45 +336,86 @@ func samePolicy(a, b string) bool {
 	x, okA := normalizePolicy(a)
 	y, okB := normalizePolicy(b)
 	if !okA || !okB {
-		return a == b
+		return false
 	}
 	return reflect.DeepEqual(x, y)
 }
 
 type policyStatement struct {
-	Sid      string `json:"Sid"`
-	Effect   string `json:"Effect"`
-	Action   any    `json:"Action"`
-	Resource any    `json:"Resource"`
+	Sid      string   `json:"Sid"`
+	Effect   string   `json:"Effect"`
+	Action   []string `json:"Action"`
+	Resource []string `json:"Resource"`
 }
 
 func normalizePolicy(raw string) ([]policyStatement, bool) {
 	var doc struct {
-		Statement []policyStatement `json:"Statement"`
+		Statement []json.RawMessage `json:"Statement"`
 	}
 	if json.Unmarshal([]byte(raw), &doc) != nil {
 		return nil, false
 	}
-	for i := range doc.Statement {
-		doc.Statement[i].Action = sortedStrings(doc.Statement[i].Action)
-		doc.Statement[i].Resource = sortedStrings(doc.Statement[i].Resource)
+	if doc.Statement == nil {
+		return nil, false
 	}
-	sort.Slice(doc.Statement, func(i, j int) bool { return doc.Statement[i].Sid < doc.Statement[j].Sid })
-	return doc.Statement, true
+	normalized := make([]policyStatement, 0, len(doc.Statement))
+	for _, rawStatement := range doc.Statement {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rawStatement, &fields); err != nil {
+			return nil, false
+		}
+		for field := range fields {
+			switch field {
+			case "Sid", "Effect", "Action", "Resource":
+			default:
+				return nil, false
+			}
+		}
+		if len(fields) != 4 {
+			return nil, false
+		}
+
+		var statement struct {
+			Sid      string `json:"Sid"`
+			Effect   string `json:"Effect"`
+			Action   any    `json:"Action"`
+			Resource any    `json:"Resource"`
+		}
+		if err := json.Unmarshal(rawStatement, &statement); err != nil {
+			return nil, false
+		}
+		action, ok := sortedStrings(statement.Action)
+		if !ok {
+			return nil, false
+		}
+		resource, ok := sortedStrings(statement.Resource)
+		if !ok {
+			return nil, false
+		}
+		normalized = append(normalized, policyStatement{
+			Sid: statement.Sid, Effect: statement.Effect, Action: action, Resource: resource,
+		})
+	}
+	sort.Slice(normalized, func(i, j int) bool { return normalized[i].Sid < normalized[j].Sid })
+	return normalized, true
 }
 
-func sortedStrings(v any) []string {
+func sortedStrings(v any) ([]string, bool) {
 	var out []string
 	switch t := v.(type) {
 	case string:
 		out = []string{t}
 	case []any:
 		for _, e := range t {
-			if str, ok := e.(string); ok {
-				out = append(out, str)
+			str, ok := e.(string)
+			if !ok {
+				return nil, false
 			}
+			out = append(out, str)
 		}
+	default:
+		return nil, false
 	}
 	sort.Strings(out)
-	return out
+	return out, true
 }

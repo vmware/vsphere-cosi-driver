@@ -34,7 +34,7 @@ import (
 
 const (
 	serviceSecretHashLength = 12
-	serviceSecretMaxLength  = 63
+	serviceSecretMaxLength  = 253
 )
 
 // ServiceSecretResolver selects the collision-safe service Secret for an

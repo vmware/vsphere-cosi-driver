@@ -6,6 +6,7 @@ import uuid
 import pytest
 from kubernetes.client.rest import ApiException
 
+import e2e_wait
 from smoke.bucketaccess.support.k8s import (
     COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted,
 )
@@ -28,15 +29,22 @@ def _assert_refused(env, body, secret):
         return
     try:
         deadline = time.monotonic() + OBSERVE_SECONDS
-        while time.monotonic() < deadline:
+        def remains_refused():
             status = get_custom(env.custom_objects, "bucketaccesses", name, env.namespace).get("status", {})
             assert status.get("readyToUse") is not True, "an unsupported BucketAccess became ready"
-            if status.get("error"):
-                break  # the controller or driver has refused it; no need to wait out the window
-            time.sleep(2)
-        with pytest.raises(ApiException) as missing:
-            env.core_v1.read_namespaced_secret(secret, env.namespace)
-        assert missing.value.status == 404, "no credential may be issued"
+            try:
+                env.core_v1.read_namespaced_secret(secret, env.namespace)
+            except ApiException as exc:
+                if exc.status != 404:
+                    raise
+            else:
+                pytest.fail("no credential may be issued")
+            if status.get("error") or time.monotonic() >= deadline:
+                return True, ""
+            return False, "the unsupported BucketAccess has not reported an error yet"
+
+        e2e_wait.until(remains_refused, f"BucketAccess {name} to remain refused",
+                       timeout=OBSERVE_SECONDS + 2, interval=2)
     finally:
         delete_custom(env.custom_objects, "bucketaccesses", name, env.namespace)
         wait_custom_deleted(env.custom_objects, "bucketaccesses", name, env.namespace,

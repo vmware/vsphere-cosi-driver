@@ -39,6 +39,13 @@ var (
 	ErrAccessDenied = errors.New("access denied")
 	// ErrBadCredentials means the object store does not recognize the key or signature.
 	ErrBadCredentials = errors.New("credentials not accepted")
+	// ErrInvalidRequest means the object store rejected a request or document that
+	// the driver generated. It is retryable because the store configuration or
+	// accepted contract may change independently of driver input validation.
+	ErrInvalidRequest = errors.New("object-store request rejected")
+	// ErrConflict means the object store rejected a state transition that may
+	// succeed after a concurrent cleanup operation completes.
+	ErrConflict = errors.New("object-store conflict")
 )
 
 // ObjectStoreBackend is one object store, seen as its account root user.

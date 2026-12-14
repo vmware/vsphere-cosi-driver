@@ -190,7 +190,7 @@ func TestGetUserPolicyDecodesDocument(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/xml")
-		_, _ = io.WriteString(w, `<GetUserPolicyResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><GetUserPolicyResult><PolicyDocument>%7B%22Statement%22%3A%5B%5D%7D</PolicyDocument></GetUserPolicyResult></GetUserPolicyResponse>`)
+		_, _ = io.WriteString(w, `<GetUserPolicyResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><GetUserPolicyResult><PolicyDocument>%7B%22Statement%22%3A%5B%7B%22Resource%22%3A%22a%2Bb%22%7D%5D%7D</PolicyDocument></GetUserPolicyResult></GetUserPolicyResponse>`)
 	}))
 	defer closeServer()
 
@@ -198,7 +198,7 @@ func TestGetUserPolicyDecodesDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if document != `{"Statement":[]}` {
+	if document != `{"Statement":[{"Resource":"a+b"}]}` {
 		t.Fatalf("document = %q, want decoded JSON", document)
 	}
 }
@@ -319,28 +319,28 @@ func TestClassifyIsOperationAware(t *testing.T) {
 			wantSentinel: ErrNotFound,
 		},
 		{
-			name:       "invalid bucket name is terminal",
-			op:         operationCreateBucket,
-			err:        &smithy.GenericAPIError{Code: "InvalidBucketName", Message: "invalid bucket name", Fault: smithy.FaultClient},
-			wantStatus: codes.InvalidArgument,
+			name:         "invalid bucket name maps to retryable sentinel",
+			op:           operationCreateBucket,
+			err:          &smithy.GenericAPIError{Code: "InvalidBucketName", Message: "invalid bucket name", Fault: smithy.FaultClient},
+			wantSentinel: ErrInvalidRequest,
 		},
 		{
-			name:       "invalid IAM input is terminal",
-			op:         operationCreateUser,
-			err:        &iamtypes.InvalidInputException{Message: aws.String("invalid user name")},
-			wantStatus: codes.InvalidArgument,
+			name:         "invalid IAM input maps to retryable sentinel",
+			op:           operationCreateUser,
+			err:          &iamtypes.InvalidInputException{Message: aws.String("invalid user name")},
+			wantSentinel: ErrInvalidRequest,
 		},
 		{
-			name:       "malformed policy is terminal",
-			op:         operationPutUserPolicy,
-			err:        &iamtypes.MalformedPolicyDocumentException{Message: aws.String("malformed policy")},
-			wantStatus: codes.InvalidArgument,
+			name:         "malformed policy maps to retryable sentinel",
+			op:           operationPutUserPolicy,
+			err:          &iamtypes.MalformedPolicyDocumentException{Message: aws.String("malformed policy")},
+			wantSentinel: ErrInvalidRequest,
 		},
 		{
-			name:       "delete conflict is terminal",
-			op:         operationDeleteUser,
-			err:        &iamtypes.DeleteConflictException{Message: aws.String("user has attached keys")},
-			wantStatus: codes.FailedPrecondition,
+			name:         "delete conflict is retryable",
+			op:           operationDeleteUser,
+			err:          &iamtypes.DeleteConflictException{Message: aws.String("user has attached keys")},
+			wantSentinel: ErrConflict,
 		},
 		{
 			name:       "clock skew remains retryable with a useful status",

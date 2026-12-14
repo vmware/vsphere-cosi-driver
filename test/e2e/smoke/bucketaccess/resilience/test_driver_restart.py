@@ -5,12 +5,12 @@ driver once, and records what each key could do before and after; the tests then
 property each.
 """
 
-import time
 from contextlib import ExitStack
 from types import SimpleNamespace
 
 import pytest
 
+import e2e_wait
 from smoke.bucketaccess.support.credentials import read_credentials, read_service_credentials
 from smoke.bucketaccess.support.modes import DATA_RO, DATA_RW, DATA_WO
 from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
@@ -61,9 +61,17 @@ def restart(env, matrix_accesses, matrix_results, other_bucket):
             weaken, {"sleep": 10}, put_object("put-after-weaken", "weakened", bucket)]))
 
         restart_driver(env)
-        time.sleep(SIDECAR_SETTLE_SECONDS)
-
         keys_after = read_keys()
+
+        def repair_ready():
+            status = statuses(run_probe(env, "exec", keys_after, [
+                put_object("repair-wait", "weakened", bucket)]))["repair-wait"]
+            if status == 200:
+                return True, ""
+            return False, f"the repaired policy still returns HTTP {status}"
+
+        e2e_wait.until(repair_ready, "the driver to repair the weakened policy",
+                       timeout=SIDECAR_SETTLE_SECONDS, interval=3)
         matrix_keys_after = {access.combo: read_credentials(env, access.secret_name) for access in live}
         after = what_each_key_can_do(keys_after, bucket, [])
         repaired = statuses(run_probe(env, "exec", keys_after, [

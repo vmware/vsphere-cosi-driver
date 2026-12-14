@@ -253,7 +253,7 @@ func (b *awsBackend) GetUserPolicy(ctx context.Context, user, policyName string)
 	if out.PolicyDocument == nil {
 		return "", fmt.Errorf("GetUserPolicy returned no policy document: %w", ErrInvalidDocument)
 	}
-	document, err := url.QueryUnescape(aws.ToString(out.PolicyDocument))
+	document, err := url.PathUnescape(aws.ToString(out.PolicyDocument))
 	if err != nil {
 		return "", fmt.Errorf("decode GetUserPolicy document: %v: %w", err, ErrInvalidDocument)
 	}
@@ -363,9 +363,9 @@ func classify(op operation, err error) error {
 		sentinel = ErrBadCredentials
 	case "InvalidArgument", "InvalidBucketName", "InvalidInput", "InvalidLocationConstraint",
 		"InvalidRequest", "MalformedPolicyDocument", "MalformedXML", "ValidationError":
-		return status.Errorf(codes.InvalidArgument, "%s rejected by object store: %v", op, err)
+		return fmt.Errorf("%w: %s rejected by object store: %s", ErrInvalidRequest, op, err.Error())
 	case "DeleteConflict":
-		return status.Errorf(codes.FailedPrecondition, "%s rejected by object store: %v", op, err)
+		return fmt.Errorf("%w: %s rejected by object store: %s", ErrConflict, op, err.Error())
 	case "RequestTimeTooSkewed":
 		return status.Errorf(codes.Unavailable, "%s rejected because the object-store request time is too skewed: %v", op, err)
 	default:

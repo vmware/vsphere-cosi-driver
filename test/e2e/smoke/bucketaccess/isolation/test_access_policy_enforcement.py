@@ -49,12 +49,18 @@ def _wait_claim_refused(env, claim_name, expected_text):
 
 
 def _assert_access_stays_unready(env, access_name):
-    deadline = time.time() + REFUSAL_WINDOW
-    while time.time() < deadline:
+    deadline = time.monotonic() + REFUSAL_WINDOW
+
+    def remains_unready():
         status = get_custom(env.custom_objects, "bucketaccesses", access_name, env.namespace).get("status", {})
         assert status.get("accessGranted") is not True and status.get("readyToUse") is not True, (
             f"BucketAccess {access_name} was granted although the policy does not allow the store: {status}")
-        time.sleep(2)
+        if time.monotonic() >= deadline:
+            return True, ""
+        return False, f"BucketAccess {access_name} remains unready"
+
+    e2e_wait.until(remains_unready, f"BucketAccess {access_name} to remain unready",
+                   timeout=REFUSAL_WINDOW + 2, interval=2)
 
 
 def _wait_access_ready(env, access_name):

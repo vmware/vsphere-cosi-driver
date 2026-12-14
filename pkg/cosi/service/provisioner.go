@@ -125,6 +125,10 @@ func fail(err error) error {
 		return status.Errorf(codes.NotFound, "%v", err)
 	case errors.Is(err, backend.ErrBucketNotEmpty):
 		return status.Errorf(codes.FailedPrecondition, "%v", err)
+	case errors.Is(err, backend.ErrInvalidRequest):
+		return status.Error(codes.Unavailable, "the object store rejected a driver request")
+	case errors.Is(err, backend.ErrConflict):
+		return status.Error(codes.Unavailable, "the object store reported a conflicting state")
 	default:
 		return status.Errorf(codes.Unavailable, "%v", err)
 	}

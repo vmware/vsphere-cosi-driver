@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+import e2e_wait
 from smoke.bucketaccess.support.k8s import get_custom, wait_ready
 from smoke.bucketaccess.support.modes import DATA_RW
 from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
@@ -23,9 +24,18 @@ def test_restored_credential_recovers_without_a_restart(env, core_v1):
     try:
         core_v1.patch_namespaced_secret(name, namespace, {"data": broken})
         with temporary_claim(env, wait=False) as (claim, _):
-            time.sleep(BLOCKED_CHECK_SECONDS)
-            status = get_custom(env.custom_objects, "bucketclaims", claim, env.namespace).get("status", {})
-            assert status.get("readyToUse") is not True, "a claim became ready with a wrong service credential"
+            deadline = time.monotonic() + BLOCKED_CHECK_SECONDS
+
+            def remains_unready():
+                status = get_custom(env.custom_objects, "bucketclaims", claim, env.namespace).get("status", {})
+                assert status.get("readyToUse") is not True, (
+                    "a claim became ready with a wrong service credential")
+                if status.get("error") or time.monotonic() >= deadline:
+                    return True, ""
+                return False, f"BucketClaim {claim} has not reported the credential failure yet"
+
+            e2e_wait.until(remains_unready, f"BucketClaim {claim} to remain unready",
+                           timeout=BLOCKED_CHECK_SECONDS + 2, interval=2)
             core_v1.patch_namespaced_secret(name, namespace, {"data": original})
             wait_ready(env.custom_objects, "bucketclaims", claim, env.namespace, f"BucketClaim {claim}",
                        RECOVERY_TIMEOUT)

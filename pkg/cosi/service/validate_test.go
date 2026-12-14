@@ -108,6 +108,8 @@ func TestFailMapsBackendErrors(t *testing.T) {
 		{name: "bucket taken", err: backend.ErrBucketTaken, code: codes.AlreadyExists},
 		{name: "not found", err: backend.ErrNotFound, code: codes.NotFound},
 		{name: "not empty", err: backend.ErrBucketNotEmpty, code: codes.FailedPrecondition},
+		{name: "object store rejected request", err: backend.ErrInvalidRequest, code: codes.Unavailable},
+		{name: "object store conflict", err: backend.ErrConflict, code: codes.Unavailable},
 		{name: "unknown", err: fmt.Errorf("unknown backend failure"), code: codes.Unavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {

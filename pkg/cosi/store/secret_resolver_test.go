@@ -117,12 +117,22 @@ func TestServiceSecretResolverDoesNotUseLegacyName(t *testing.T) {
 }
 
 func TestServiceSecretNameRejectsOversizedName(t *testing.T) {
-	_, err := serviceSecretName("team", strings.Repeat("a", 54))
+	_, err := serviceSecretName("team", strings.Repeat("a", 230))
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("oversized service Secret name code = %v, want %v: %v", status.Code(err), codes.InvalidArgument, err)
 	}
-	if !strings.Contains(err.Error(), "longer than 63 characters") {
+	if !strings.Contains(err.Error(), "longer than 253 characters") {
 		t.Fatalf("oversized service Secret error = %v, want a clear length error", err)
+	}
+}
+
+func TestServiceSecretNameAllowsNamesOverLegacyLimit(t *testing.T) {
+	name, err := serviceSecretName("team", strings.Repeat("a", 100))
+	if err != nil {
+		t.Fatalf("a Secret name within Kubernetes' 253-character limit was rejected: %v", err)
+	}
+	if len(name) <= 63 {
+		t.Fatalf("test name did not exceed the legacy limit: %q", name)
 	}
 }
 
