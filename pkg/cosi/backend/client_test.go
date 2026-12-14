@@ -91,6 +91,42 @@ func TestProviderCachesBackendAndRefreshesOnConfigurationChange(t *testing.T) {
 	}
 }
 
+// TestProviderKeepsOneBackendPerStoreAndProject verifies that two projects on one
+// store do not replace each other's cached backend.
+func TestProviderKeepsOneBackendPerStoreAndProject(t *testing.T) {
+	resolver := &rotatingResolver{cfg: &store.ServiceConfig{
+		AccessKey: "access", SecretKey: "secret",
+		IAMEndpoint: "http://iam.example", S3Endpoint: "http://s3.example", Region: "us-east-1",
+	}}
+	provider := NewProvider(resolver)
+	forProject := func(project string) map[string]string {
+		parameters := map[string]string{cositypes.ParameterObjectStore: "rapid/os"}
+		if project != "" {
+			parameters[cositypes.ParameterProject] = project
+		}
+		return parameters
+	}
+	get := func(project string) ObjectStoreBackend {
+		t.Helper()
+		backend, err := provider.ForObjectStore(context.Background(), forProject(project))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return backend
+	}
+
+	a, b, none := get("proj-a"), get("proj-b"), get("")
+	if a == b || a == none || b == none {
+		t.Fatal("projects of one store share a cached backend")
+	}
+	if get("proj-a") != a || get("proj-b") != b || get("") != none {
+		t.Fatal("a project's backend was rebuilt although its credential did not change")
+	}
+	if get(" proj-a ") != a {
+		t.Fatal("a project with surrounding spaces is cached apart from the trimmed one")
+	}
+}
+
 func newTestBackend(t *testing.T, handler http.Handler) (*awsBackend, func()) {
 	t.Helper()
 	server := httptest.NewServer(handler)

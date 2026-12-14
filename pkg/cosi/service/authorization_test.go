@@ -100,6 +100,62 @@ func TestBucketClaimAuthorizer(t *testing.T) {
 	}
 }
 
+// TestBucketClaimAuthorizerRequiresSameProject verifies that the Bucket's class and
+// the request must name the same project.
+func TestBucketClaimAuthorizerRequiresSameProject(t *testing.T) {
+	newAuthorizer := func(classProject string) BucketClaimAuthorizer {
+		parameters := map[string]interface{}{cositypes.ParameterObjectStore: "team-a/store-a"}
+		if classProject != "" {
+			parameters[cositypes.ParameterProject] = classProject
+		}
+		bucket := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "objectstorage.k8s.io/v1alpha2",
+			"kind":       "Bucket",
+			"metadata":   map[string]interface{}{"name": testBucket},
+			"spec": map[string]interface{}{
+				"parameters":     parameters,
+				"bucketClaimRef": map[string]interface{}{"namespace": "team-a", "name": "claim-a"},
+			},
+		}}
+		policy := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": cositypes.ObjectStoreAccessPolicyGroup + "/" + cositypes.ObjectStoreAccessPolicyVersion,
+			"kind":       "ObjectStoreAccessPolicy",
+			"metadata":   map[string]interface{}{"name": "default", "namespace": "team-a"},
+			"spec": map[string]interface{}{
+				cositypes.ObjectStoreAccessPolicyAllowedObjectStoreField: []interface{}{
+					map[string]interface{}{"name": "store-a", "namespace": "team-a"},
+				},
+			},
+		}}
+		return NewBucketClaimAuthorizer(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), bucket, policy))
+	}
+
+	for _, test := range []struct {
+		name           string
+		classProject   string
+		requestProject string
+		want           codes.Code
+	}{
+		{name: "both without a project", want: codes.OK},
+		{name: "same project", classProject: "proj-a", requestProject: "proj-a", want: codes.OK},
+		{name: "spaces ignored", classProject: "proj-a", requestProject: " proj-a ", want: codes.OK},
+		{name: "different project", classProject: "proj-a", requestProject: "proj-b", want: codes.InvalidArgument},
+		{name: "request lacks the project", classProject: "proj-a", want: codes.InvalidArgument},
+		{name: "class lacks the project", requestProject: "proj-a", want: codes.InvalidArgument},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := testAccessParameters()
+			if test.requestProject != "" {
+				request[cositypes.ParameterProject] = test.requestProject
+			}
+			err := newAuthorizer(test.classProject).Authorize(context.Background(), testBucket, request)
+			if got := status.Code(err); got != test.want {
+				t.Fatalf("code = %v (%v), want %v", got, err, test.want)
+			}
+		})
+	}
+}
+
 // TestNewBucketClaimAuthorizerNilClient verifies that authorization is
 // disabled when no Kubernetes client is configured.
 func TestNewBucketClaimAuthorizerNilClient(t *testing.T) {

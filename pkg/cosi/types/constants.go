@@ -51,6 +51,13 @@ const (
 	// of the service Secret's name, so one ObjectStore can serve several projects.
 	ParameterProject = "project"
 
+	// ParameterObjectStoreType names the kind of object store behind the class.
+	// A class without it is a vSAN class.
+	ParameterObjectStoreType = "objectStoreType"
+
+	// ObjectStoreTypeVSAN is the only object store type the driver supports.
+	ObjectStoreTypeVSAN = "vsan"
+
 	// ObjectStoreAccessPolicyGroup identifies the vSphere COSI policy API.
 	ObjectStoreAccessPolicyGroup                   = "objectstorage.vsphere.vmware.com"
 	ObjectStoreAccessPolicyVersion                 = "v1alpha1"

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,7 +93,8 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	if err != nil {
 		return nil, err
 	}
-	key := parameters[cositypes.ParameterObjectStore]
+	// The project selects a different credential on the same store.
+	key := parameters[cositypes.ParameterObjectStore] + "|" + strings.TrimSpace(parameters[cositypes.ParameterProject])
 
 	p.mu.Lock()
 	cached, ok := p.backends[key]
