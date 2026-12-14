@@ -48,7 +48,7 @@ def test_shipped_config_matches_deploy_script():
     assert cfg.controller.deployment == _script_var("CONTROLLER_DEPLOY")
 
 
-def test_sidecar_exposes_local_health_endpoints_without_metrics_listener():
+def test_sidecar_uses_host_network_for_local_health_probe():
     deploy = _supervisor_deployment()
     pod_spec = deploy["spec"]["template"]["spec"]
     sidecar = next(

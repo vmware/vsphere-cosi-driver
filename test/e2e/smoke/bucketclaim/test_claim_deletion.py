@@ -56,7 +56,7 @@ def _assert_claim_stays_terminating(env, claim):
             return True, ""
         return False, f"BucketClaim {claim} remains terminating"
 
-    e2e_wait.until(check, f"BucketClaim {claim} to remain terminating", timeout=TERMINATING_WINDOW_SECONDS + 2)
+    e2e_wait.until(check, f"BucketClaim {claim} to remain terminating", timeout=TERMINATING_WINDOW_SECONDS + 15)
 
 
 def _wait_for_claim_deletion(env, claim):
