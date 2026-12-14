@@ -7,11 +7,11 @@ import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from smoke.bucketaccess.support.credentials import read_credentials
-from smoke.bucketaccess.support.k8s import POLICY_GROUP, POLICY_NAME, POLICY_PLURAL, POLICY_VERSION
-from smoke.bucketaccess.support.modes import DATA_RW
-from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
-from smoke.bucketaccess.support.workload import DENIED, delete_object, put_object, run_probe, statuses
+from smoke.support.credentials import read_credentials
+from smoke.support.k8s import POLICY_GROUP, POLICY_NAME, POLICY_PLURAL, POLICY_VERSION
+from smoke.support.modes import DATA_RW
+from smoke.support.resources import bucket_access, temporary_claim, unique
+from smoke.support.workload import DENIED, delete_object, put_object, run_probe, statuses
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.isolation]
 

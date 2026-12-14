@@ -12,15 +12,15 @@ from contextlib import ExitStack
 import pytest
 
 import e2e_wait
-from smoke.bucketaccess.support.k8s import (
+from smoke.support.k8s import (
     COSI_GROUP, COSI_VERSION, POLICY_GROUP, POLICY_NAME, POLICY_PLURAL, POLICY_VERSION, get_custom,
     wait_custom_deleted, wait_ready,
 )
-from smoke.bucketaccess.support.modes import DATA_RW
-from smoke.bucketaccess.support.policy import allowed_stores, get_policy, policy_absent
-from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
+from smoke.support.modes import DATA_RW
+from smoke.support.policy import allowed_stores, get_policy, policy_absent
+from smoke.support.resources import bucket_access, temporary_claim, unique
 
-pytestmark = [pytest.mark.bucketaccess, pytest.mark.isolation]
+pytestmark = [pytest.mark.smoke, pytest.mark.osap]
 
 OTHER_STORE = [{"name": "some-other-store", "namespace": "some-other-namespace"}]
 REFUSAL_WINDOW = 12  # seconds a refused access is watched to confirm it never becomes ready

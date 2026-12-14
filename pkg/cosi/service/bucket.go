@@ -73,7 +73,10 @@ func (s *ProvisionerServer) DriverCreateBucket(
 		return nil, err
 	}
 
-	unlock := s.locks.lock("bucket/" + bucket)
+	unlock, err := s.locks.lockContext(ctx, "bucket/"+bucket)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
@@ -103,7 +106,7 @@ func (s *ProvisionerServer) DriverGetBucket(
 	if err := validateBucketName(bucket); err != nil {
 		return nil, err
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	if err := validateProtocols(req.GetProtocols()); err != nil {
@@ -134,16 +137,17 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	if err := validateManagedBucket(bucket); err != nil {
 		return nil, err
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
-	// Delete is destructive, so it remains restricted to a COSI Bucket even
-	// though DriverGetBucket supports arbitrary pre-existing bucket names.
-	if err := s.authorizeBucket(ctx, bucket, req.GetParameters()); err != nil {
-		return nil, err
-	}
+	// Cleanup validates the managed bucket ID and store reference, but does not
+	// re-authorize through ObjectStoreAccessPolicy. That policy may be gone or
+	// narrowed while the bucket is being deleted.
 
-	unlock := s.locks.lock("bucket/" + bucket)
+	unlock, err := s.locks.lockContext(ctx, "bucket/"+bucket)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())

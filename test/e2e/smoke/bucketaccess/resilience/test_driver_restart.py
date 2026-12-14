@@ -5,17 +5,18 @@ driver once, and records what each key could do before and after; the tests then
 property each.
 """
 
+import time
 from contextlib import ExitStack
 from types import SimpleNamespace
 
 import pytest
 
 import e2e_wait
-from smoke.bucketaccess.support.credentials import read_credentials, read_service_credentials
-from smoke.bucketaccess.support.modes import DATA_RO, DATA_RW, DATA_WO
-from smoke.bucketaccess.support.resources import bucket_access, temporary_claim, unique
-from smoke.bucketaccess.support.rollout import restart_driver
-from smoke.bucketaccess.support.workload import (
+from smoke.support.credentials import read_credentials, read_service_credentials
+from smoke.support.modes import DATA_RO, DATA_RW, DATA_WO
+from smoke.support.resources import bucket_access, temporary_claim, unique
+from smoke.support.rollout import restart_driver
+from smoke.support.workload import (
     DENIED, delete_object, get_object, put_object, run_probe, statuses,
 )
 
