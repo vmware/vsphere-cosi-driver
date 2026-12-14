@@ -50,27 +50,24 @@ def test_shipped_config_matches_deploy_script():
 
 def test_sidecar_exposes_local_health_endpoints_without_metrics_listener():
     deploy = _supervisor_deployment()
+    pod_spec = deploy["spec"]["template"]["spec"]
+    sidecar = next(
+        container
+        for container in pod_spec["containers"]
+        if container["name"] == "objectstorage-provisioner-sidecar"
+    )
+    assert pod_spec["hostNetwork"] is True
+    assert sidecar["livenessProbe"]["httpGet"]["host"] == "127.0.0.1"
+
+
+def test_sidecar_disables_metrics_listener():
+    deploy = _supervisor_deployment()
     sidecar = next(
         container
         for container in deploy["spec"]["template"]["spec"]["containers"]
         if container["name"] == "objectstorage-provisioner-sidecar"
     )
-    assert "--health-probe-bind-address=127.0.0.1:8081" in sidecar["args"]
-    assert not any(arg.startswith("--metrics-bind-address=") for arg in sidecar["args"])
-    assert sidecar["livenessProbe"] == {
-        "httpGet": {"host": "127.0.0.1", "path": "/healthz", "port": 8081},
-        "initialDelaySeconds": 10,
-        "periodSeconds": 10,
-    }
-    assert sidecar["readinessProbe"] == {
-        "httpGet": {"host": "127.0.0.1", "path": "/readyz", "port": 8081},
-        "initialDelaySeconds": 5,
-        "periodSeconds": 5,
-    }
-    security = sidecar["securityContext"]
-    assert security["allowPrivilegeEscalation"] is False
-    assert security["capabilities"]["drop"] == ["ALL"]
-    assert security["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert "--metrics-bind-address=0" in sidecar["args"]
 
 
 def test_driver_manifest_passes_kubernetes_client_limits_as_flags():

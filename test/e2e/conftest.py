@@ -42,6 +42,12 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.unit)
         if os.sep + "smoke" + os.sep in str(item.path):
             item.add_marker(pytest.mark.smoke)
+            path_parts = str(item.path).split(os.sep)
+            smoke_index = path_parts.index("smoke")
+            if smoke_index + 1 < len(path_parts):
+                suite = path_parts[smoke_index + 1]
+                if suite in {"bucketaccess", "bucketclaim", "osap"}:
+                    item.add_marker(getattr(pytest.mark, suite))
             if not smoke_configured:
                 item.add_marker(pytest.mark.skip(
                     reason="set smoke.objectstore_name or --objectstore-name to enable smoke tests"))

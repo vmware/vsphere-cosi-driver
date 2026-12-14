@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -41,7 +42,7 @@ import (
 func main() {
 	options, err := parseDriverOptions(os.Args[1:])
 	if err != nil {
-		if err == flag.ErrHelp {
+		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "invalid command-line options: %v\n", err)
@@ -131,8 +132,12 @@ func parseDriverOptions(args []string) (driverOptions, error) {
 	if err := flags.Parse(args); err != nil {
 		return driverOptions{}, err
 	}
-	if options.kubernetesClientQPS <= 0 || math.IsNaN(options.kubernetesClientQPS) ||
-		math.IsInf(options.kubernetesClientQPS, 0) || options.kubernetesClientQPS > math.MaxFloat32 {
+	if flags.NArg() > 0 {
+		return driverOptions{}, fmt.Errorf("unexpected command-line arguments: %q", flags.Args())
+	}
+	qps := float32(options.kubernetesClientQPS)
+	if qps <= 0 || math.IsNaN(float64(qps)) || math.IsInf(float64(qps), 0) ||
+		options.kubernetesClientQPS > math.MaxFloat32 {
 		return driverOptions{}, fmt.Errorf("--kubernetes-client-qps must be greater than 0 and no larger than %g", math.MaxFloat32)
 	}
 	if options.kubernetesClientBurst <= 0 {

@@ -39,7 +39,7 @@ type vsphereCOSIDriver struct {
 
 const (
 	defaultRPCDeadline = 120 * time.Second
-	shutdownTimeout    = 30 * time.Second
+	shutdownTimeout    = 20 * time.Second
 )
 
 func withRPCDeadline(timeout time.Duration) grpc.UnaryServerInterceptor {

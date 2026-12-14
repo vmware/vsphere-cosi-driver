@@ -73,7 +73,10 @@ func (s *ProvisionerServer) DriverCreateBucket(
 		return nil, err
 	}
 
-	unlock := s.locks.lock("bucket/" + bucket)
+	unlock, err := s.locks.lockContext(ctx, "bucket/"+bucket)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
@@ -137,12 +140,14 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
-	// Do not re-authorize cleanup through the namespace's ObjectStoreAccessPolicy.
-	// The policy may already have been removed or narrowed while a Bucket finalizer
-	// is still waiting for this operation. validateManagedBucket continues to
-	// protect static bucket IDs outside the driver's managed bc- namespace.
+	// Cleanup validates the managed bucket ID and store reference, but does not
+	// re-authorize through ObjectStoreAccessPolicy. That policy may be gone or
+	// narrowed while the bucket is being deleted.
 
-	unlock := s.locks.lock("bucket/" + bucket)
+	unlock, err := s.locks.lockContext(ctx, "bucket/"+bucket)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())

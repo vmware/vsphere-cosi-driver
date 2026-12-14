@@ -35,21 +35,44 @@ def bucket_user(env, bucket):
     def call(*items):
         return run_probe(env, "exec", {"svc": service}, list(items))
 
-    created = call(_iam("create", "CreateUser", ("UserName", user)),
-                   _iam("policy", "PutUserPolicy", ("UserName", user), ("PolicyName", "pytest"),
-                        ("PolicyDocument", policy)),
-                   _iam("key", "CreateAccessKey", ("UserName", user)))
-    code = statuses(created)
-    if any(code[step] != 200 for step in ("create", "policy", "key")):
-        call(_iam("cleanup", "DeleteUser", ("UserName", user)))
-        raise RuntimeError(f"could not create the backend user {user}: {code}")
-    body = bodies(created)["key"]
-    access_key = re.search(r"<AccessKeyId>([^<]+)</AccessKeyId>", body).group(1)
-    secret_key = re.search(r"<SecretAccessKey>([^<]+)</SecretAccessKey>", body).group(1)
+    access_key = None
     try:
+        created = call(_iam("create", "CreateUser", ("UserName", user)),
+                       _iam("policy", "PutUserPolicy", ("UserName", user), ("PolicyName", "pytest"),
+                            ("PolicyDocument", policy)),
+                       _iam("key", "CreateAccessKey", ("UserName", user)))
+        code = statuses(created)
+        if any(code[step] != 200 for step in ("create", "policy", "key")):
+            raise RuntimeError(f"could not create the backend user {user}: {code}")
+        body = bodies(created)["key"]
+        access_key = re.search(r"<AccessKeyId>([^<]+)</AccessKeyId>", body).group(1)
+        secret_key = re.search(r"<SecretAccessKey>([^<]+)</SecretAccessKey>", body).group(1)
         yield {"AWS_ACCESS_KEY_ID": access_key, "AWS_SECRET_ACCESS_KEY": secret_key,
                "AWS_ENDPOINT_URL": s3_endpoint, "BUCKET_NAME": bucket}
     finally:
-        call(_iam("delete-key", "DeleteAccessKey", ("UserName", user), ("AccessKeyId", access_key)),
-             _iam("delete-policy", "DeleteUserPolicy", ("UserName", user), ("PolicyName", "pytest")),
-             _iam("delete-user", "DeleteUser", ("UserName", user)))
+        key_ids = [access_key] if access_key else []
+        list_error = None
+        if not key_ids:
+            try:
+                listed = call(_iam("list-keys", "ListAccessKeys", ("UserName", user)))
+                key_ids = re.findall(
+                    r"<AccessKeyId>([^<]+)</AccessKeyId>", bodies(listed).get("list-keys", "")
+                )
+            except Exception as error:
+                list_error = error
+        cleanup = [
+            _iam(f"delete-key-{key_id}", "DeleteAccessKey", ("UserName", user), ("AccessKeyId", key_id))
+            for key_id in key_ids
+        ]
+        cleanup.extend([
+            _iam("delete-policy", "DeleteUserPolicy", ("UserName", user), ("PolicyName", "pytest")),
+            _iam("delete-user", "DeleteUser", ("UserName", user)),
+        ])
+        try:
+            call(*cleanup)
+        except Exception as cleanup_error:
+            if list_error is not None:
+                raise cleanup_error from list_error
+            raise
+        if list_error is not None:
+            raise list_error

@@ -3,7 +3,9 @@
 import time
 
 import pytest
+from kubernetes.client.rest import ApiException
 
+import e2e_wait
 from smoke.support.credentials import read_credentials
 from smoke.support.k8s import delete_custom, get_custom, wait_custom_deleted
 from smoke.support.modes import DATA_RW
@@ -13,7 +15,7 @@ from smoke.support.workload import DENIED, delete_object, put_object, run_probe,
 
 pytestmark = [pytest.mark.smoke, pytest.mark.bucketclaim]
 
-TERMINATING_WAIT_SECONDS = 20
+TERMINATING_WINDOW_SECONDS = 20
 CLAIM_GONE_SECONDS = 120
 
 
@@ -28,9 +30,7 @@ def test_claim_waits_for_its_accesses_then_removes_everything(env):
 
             assert put() == 200
             delete_custom(env.custom_objects, "bucketclaims", claim, env.namespace)
-            time.sleep(TERMINATING_WAIT_SECONDS)
-            terminating = get_custom(env.custom_objects, "bucketclaims", claim, env.namespace)
-            assert terminating["metadata"].get("deletionTimestamp"), "the claim should be terminating"
+            _assert_claim_stays_terminating(env, claim)
             assert put() == 200, "the bucket and key must survive until the access is gone"
 
             run_probe(env, "exec", keys, [delete_object("cleanup", "k", bucket)])  # the driver never deletes objects
@@ -39,6 +39,24 @@ def test_claim_waits_for_its_accesses_then_removes_everything(env):
             wait_custom_deleted(env.custom_objects, "buckets", bucket, None, f"Bucket {bucket}",
                                 env.smoke.timeout * 3)
             assert put() in (DENIED, 404), "the key must not work once the access and bucket are gone"
+
+
+def _assert_claim_stays_terminating(env, claim):
+    deadline = time.monotonic() + TERMINATING_WINDOW_SECONDS
+
+    def check():
+        try:
+            current = get_custom(env.custom_objects, "bucketclaims", claim, env.namespace)
+        except ApiException as exc:
+            if exc.status == 404:
+                pytest.fail(f"BucketClaim {claim} was deleted before its BucketAccess was removed")
+            raise
+        assert current["metadata"].get("deletionTimestamp"), f"BucketClaim {claim} is not terminating"
+        if time.monotonic() >= deadline:
+            return True, ""
+        return False, f"BucketClaim {claim} remains terminating"
+
+    e2e_wait.until(check, f"BucketClaim {claim} to remain terminating", timeout=TERMINATING_WINDOW_SECONDS + 2)
 
 
 def _wait_for_claim_deletion(env, claim):

@@ -189,28 +189,18 @@ func TestDeleteBucket(t *testing.T) {
 // permits the ObjectStore. This is required because policy teardown can race
 // with the COSI Bucket finalizer.
 func TestDeleteBucketDoesNotRequireBucketAuthorization(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		message string
-	}{
-		{name: "missing ObjectStoreAccessPolicy", message: "ObjectStoreAccessPolicy is missing"},
-		{name: "narrowed ObjectStoreAccessPolicy", message: "ObjectStore is not allowed"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			f := newFixture()
-			f.srv.authorizer = denyingBucketAuthorizer{message: test.message}
+	f := newFixture()
+	f.srv.authorizer = denyingBucketAuthorizer{message: "ObjectStoreAccessPolicy is missing or narrowed"}
 
-			if _, err := f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
-				BucketId: testBucket, Parameters: testAccessParameters(),
-			}); err != nil {
-				t.Fatalf("delete must not depend on ObjectStoreAccessPolicy: %v", err)
-			}
-			if f.be.buckets[testBucket] {
-				t.Fatal("bucket still exists after successful cleanup")
-			}
-			if got := f.be.count("DeleteBucket"); got != 1 {
-				t.Fatalf("DeleteBucket calls = %d, want 1", got)
-			}
-		})
+	if _, err := f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
+		BucketId: testBucket, Parameters: testAccessParameters(),
+	}); err != nil {
+		t.Fatalf("delete must not depend on ObjectStoreAccessPolicy: %v", err)
+	}
+	if f.be.buckets[testBucket] {
+		t.Fatal("bucket still exists after successful cleanup")
+	}
+	if got := f.be.count("DeleteBucket"); got != 1 {
+		t.Fatalf("DeleteBucket calls = %d, want 1", got)
 	}
 }

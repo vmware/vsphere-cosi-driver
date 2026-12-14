@@ -66,9 +66,11 @@ func TestParseDriverOptionsRejectsInvalidKubernetesClientLimits(t *testing.T) {
 	}{
 		{name: "zero qps", args: []string{"--kubernetes-client-qps=0"}},
 		{name: "negative qps", args: []string{"--kubernetes-client-qps=-1"}},
+		{name: "underflow qps", args: []string{"--kubernetes-client-qps=1e-50"}},
 		{name: "not-a-number qps", args: []string{"--kubernetes-client-qps=NaN"}},
 		{name: "zero burst", args: []string{"--kubernetes-client-burst=0"}},
 		{name: "negative burst", args: []string{"--kubernetes-client-burst=-1"}},
+		{name: "unexpected argument", args: []string{"unexpected"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
