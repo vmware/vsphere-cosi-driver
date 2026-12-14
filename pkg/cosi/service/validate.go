@@ -114,6 +114,18 @@ func validateAccessClassParameters(parameters map[string]string) error {
 	return nil
 }
 
+// validateExistingBucketParameters validates parameters needed to operate on
+// an existing resource. Cleanup and discovery must tolerate parameters added
+// by a newer driver version, but still require the ObjectStore reference used
+// to select the backend.
+func validateExistingBucketParameters(parameters map[string]string) error {
+	objectStore := strings.TrimSpace(parameters[cositypes.ParameterObjectStore])
+	if objectStore == "" {
+		return invalid("required parameter %q is missing", cositypes.ParameterObjectStore)
+	}
+	return validateObjectStoreRef(objectStore)
+}
+
 func validateObjectStoreRef(ref string) error {
 	parts := strings.Split(ref, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {

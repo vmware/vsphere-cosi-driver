@@ -18,17 +18,23 @@ package store
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"testing"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
-	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
 func TestServiceSecretResolverUsesObjectStoreNamespaceAndName(t *testing.T) {
 	client := fake.NewSimpleClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-store-a-ns-store-a", Namespace: cositypes.DefaultNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "store-a-ns", "store-a"), Namespace: cositypes.DefaultNamespace},
 		Data: map[string][]byte{
 			cositypes.ServiceKeyAccessKey:   []byte("A"),
 			cositypes.ServiceKeySecretKey:   []byte("S"),
@@ -52,7 +58,7 @@ func TestServiceSecretResolverUsesObjectStoreNamespaceAndName(t *testing.T) {
 func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *testing.T) {
 	client := fake.NewSimpleClientset(
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-team-a-store-a", Namespace: cositypes.DefaultNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-a", "store-a"), Namespace: cositypes.DefaultNamespace},
 			Data: map[string][]byte{
 				cositypes.ServiceKeyAccessKey:   []byte("A"),
 				cositypes.ServiceKeySecretKey:   []byte("S"),
@@ -61,7 +67,7 @@ func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *te
 			},
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "svc-cosi-team-b-store-a", Namespace: cositypes.DefaultNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-b", "store-a"), Namespace: cositypes.DefaultNamespace},
 			Data: map[string][]byte{
 				cositypes.ServiceKeyAccessKey:   []byte("B"),
 				cositypes.ServiceKeySecretKey:   []byte("T"),
@@ -88,6 +94,48 @@ func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *te
 	}
 }
 
+func TestServiceSecretNameDisambiguatesNamespaceNameCollisions(t *testing.T) {
+	first, err := serviceSecretName("team", "x-prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := serviceSecretName("team-x", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("ObjectStore references resolved to the same Secret name: %q", first)
+	}
+}
+
+func TestServiceSecretResolverDoesNotUseLegacyName(t *testing.T) {
+	client := fake.NewSimpleClientset(namedSecret("svc-cosi-team-x-prod"))
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+	if _, err := resolver.Resolve(context.Background(), map[string]string{cositypes.ParameterObjectStore: "team/x-prod"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a Secret without the collision-safe name must not resolve, got %v", err)
+	}
+}
+
+func TestServiceSecretNameRejectsOversizedName(t *testing.T) {
+	_, err := serviceSecretName("team", strings.Repeat("a", 230))
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("oversized service Secret name code = %v, want %v: %v", status.Code(err), codes.InvalidArgument, err)
+	}
+	if !strings.Contains(err.Error(), "longer than 253 characters") {
+		t.Fatalf("oversized service Secret error = %v, want a clear length error", err)
+	}
+}
+
+func TestServiceSecretNameAllowsNamesOverLegacyLimit(t *testing.T) {
+	name, err := serviceSecretName("team", strings.Repeat("a", 100))
+	if err != nil {
+		t.Fatalf("a Secret name within Kubernetes' 253-character limit was rejected: %v", err)
+	}
+	if len(name) <= 63 {
+		t.Fatalf("test name did not exceed the legacy limit: %q", name)
+	}
+}
+
 func TestServiceSecretResolverRejectsInvalidReference(t *testing.T) {
 	resolver := NewServiceSecretResolver(fake.NewSimpleClientset().CoreV1().Secrets(cositypes.DefaultNamespace))
 	if _, err := resolver.Resolve(context.Background(), map[string]string{
@@ -95,4 +143,25 @@ func TestServiceSecretResolverRejectsInvalidReference(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected invalid ObjectStore reference")
 	}
+}
+
+func namedSecret(name string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cositypes.DefaultNamespace},
+		Data: map[string][]byte{
+			cositypes.ServiceKeyAccessKey:   []byte("A"),
+			cositypes.ServiceKeySecretKey:   []byte("S"),
+			cositypes.ServiceKeyIAMEndpoint: []byte("https://iam.example"),
+			cositypes.ServiceKeyS3Endpoint:  []byte("https://s3.example"),
+		},
+	}
+}
+
+func mustSecretName(t *testing.T, namespace, name string) string {
+	t.Helper()
+	n, err := serviceSecretName(namespace, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

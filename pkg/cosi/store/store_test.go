@@ -39,9 +39,10 @@ func newSecrets(objects ...*corev1.Secret) SecretClient {
 	return client.CoreV1().Secrets(cositypes.DefaultNamespace)
 }
 
-func serviceSecret(data map[string]string) *corev1.Secret {
+func serviceSecret(t *testing.T, data map[string]string) *corev1.Secret {
+	t.Helper()
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: cositypes.ServiceSecretPrefix + "-team-a-store-a",
+		Name: mustSecretName(t, "team-a", "store-a"),
 	}}
 	secret.Data = map[string][]byte{}
 	for key, value := range data {
@@ -64,7 +65,7 @@ func completeService() map[string]string {
 }
 
 func TestResolveService(t *testing.T) {
-	secrets := newSecrets(serviceSecret(completeService()))
+	secrets := newSecrets(serviceSecret(t, completeService()))
 	cfg, err := NewServiceSecretResolver(secrets).Resolve(context.Background(), serviceParameters())
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +99,7 @@ func TestResolveServiceIncomplete(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			data := completeService()
 			mutate(data)
-			_, err := NewServiceSecretResolver(newSecrets(serviceSecret(data))).
+			_, err := NewServiceSecretResolver(newSecrets(serviceSecret(t, data))).
 				Resolve(context.Background(), serviceParameters())
 			if !errors.Is(err, ErrNotReady) {
 				t.Fatalf("err = %v, want ErrNotReady", err)
