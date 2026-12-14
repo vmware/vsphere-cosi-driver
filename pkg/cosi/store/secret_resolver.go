@@ -45,7 +45,7 @@ type ServiceSecretResolver struct {
 
 // NewServiceSecretResolver returns a resolver for Secrets named
 // svc-cosi-<objectstore-namespace>-<objectstore-name>-<hash> in the driver's
-// namespace.
+// namespace. The class parameter "project", when set, is part of the hash.
 func NewServiceSecretResolver(secrets SecretClient) ServiceResolver {
 	return &ServiceSecretResolver{secrets: secrets}
 }
@@ -58,7 +58,8 @@ func (r *ServiceSecretResolver) Resolve(ctx context.Context, parameters map[stri
 	if err != nil {
 		return nil, err
 	}
-	name, err := serviceSecretName(objectStoreNamespace, objectStoreName)
+	name, err := ServiceSecretName(objectStoreNamespace, objectStoreName,
+		strings.TrimSpace(parameters[cositypes.ParameterProject]))
 	if err != nil {
 		return nil, err
 	}
@@ -123,9 +124,16 @@ func parseObjectStoreRef(ref string) (string, string, error) {
 	return parts[0], parts[1], nil
 }
 
-func serviceSecretName(objectStoreNamespace, objectStoreName string) (string, error) {
+// ServiceSecretName returns the name of the service Secret for an ObjectStore.
+// A non-empty project goes into the hash, so each (ObjectStore, project) pair has
+// its own Secret and the name keeps the same length.
+func ServiceSecretName(objectStoreNamespace, objectStoreName, project string) (string, error) {
 	base := cositypes.ServiceSecretPrefix + "-" + objectStoreNamespace + "-" + objectStoreName
-	digest := sha256.Sum256([]byte(objectStoreNamespace + "/" + objectStoreName))
+	identity := objectStoreNamespace + "/" + objectStoreName
+	if project != "" {
+		identity += "/" + project
+	}
+	digest := sha256.Sum256([]byte(identity))
 	hash := hex.EncodeToString(digest[:])[:serviceSecretHashLength]
 	name := base + "-" + hash
 	if len(name) > serviceSecretMaxLength {

@@ -42,7 +42,7 @@ func newSecrets(objects ...*corev1.Secret) SecretClient {
 func serviceSecret(t *testing.T, data map[string]string) *corev1.Secret {
 	t.Helper()
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: mustSecretName(t, "team-a", "store-a"),
+		Name: mustSecretName(t, "team-a", "store-a", ""),
 	}}
 	secret.Data = map[string][]byte{}
 	for key, value := range data {

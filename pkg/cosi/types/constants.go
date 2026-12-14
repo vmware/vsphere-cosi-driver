@@ -47,6 +47,10 @@ const (
 	// selects svc-cosi-<namespace>-<name>-<hash> in the driver's namespace.
 	ParameterObjectStore = "objectStore"
 
+	// ParameterProject names the project whose identity the class uses. It is part
+	// of the service Secret's name, so one ObjectStore can serve several projects.
+	ParameterProject = "project"
+
 	// ObjectStoreAccessPolicyGroup identifies the vSphere COSI policy API.
 	ObjectStoreAccessPolicyGroup                   = "objectstorage.vsphere.vmware.com"
 	ObjectStoreAccessPolicyVersion                 = "v1alpha1"
