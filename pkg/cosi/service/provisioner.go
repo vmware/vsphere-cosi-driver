@@ -133,3 +133,10 @@ func fail(err error) error {
 		return status.Errorf(codes.Unavailable, "%v", err)
 	}
 }
+
+func (s *ProvisionerServer) fail(operation string, err error) error {
+	if errors.Is(err, backend.ErrInvalidRequest) || errors.Is(err, backend.ErrConflict) {
+		s.log.Errorw("object store rejected a driver request", "operation", operation, "error", err)
+	}
+	return fail(err)
+}

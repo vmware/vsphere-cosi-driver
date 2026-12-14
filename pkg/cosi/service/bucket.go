@@ -48,7 +48,7 @@ func (s *ProvisionerServer) DriverGenerateBucketId(
 		return nil, err
 	}
 	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket ID generation", err)
 	}
 	return &cosi.DriverGenerateBucketIdResponse{BucketId: req.GetName()}, nil
 }
@@ -78,10 +78,10 @@ func (s *ProvisionerServer) DriverCreateBucket(
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket creation", err)
 	}
 	if err := be.CreateBucket(ctx, bucket); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("create bucket", err)
 	}
 	s.log.Infow("bucket is ready", "bucket", bucket)
 	return &cosi.DriverCreateBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil
@@ -111,11 +111,11 @@ func (s *ProvisionerServer) DriverGetBucket(
 	}
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket lookup", err)
 	}
 	exists, err := be.BucketExists(ctx, bucket)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("check bucket existence", err)
 	}
 	if !exists {
 		return nil, status.Errorf(codes.NotFound, "bucket %q does not exist", bucket)
@@ -148,7 +148,7 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket deletion", err)
 	}
 
 	err = be.DeleteBucket(ctx, bucket)
@@ -160,6 +160,6 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"bucket %q is not empty, and the driver never deletes objects: empty it first", bucket)
 	default:
-		return nil, fail(err)
+		return nil, s.fail("delete bucket", err)
 	}
 }

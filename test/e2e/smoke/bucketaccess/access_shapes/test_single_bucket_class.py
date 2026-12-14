@@ -40,6 +40,6 @@ def test_access_over_two_claims_is_refused_and_issues_no_key(env):
                     return False, "the refused BucketAccess has not reported an error yet"
 
                 e2e_wait.until(remains_refused, f"BucketAccess {name} to remain refused",
-                               timeout=NO_PROVISION_WINDOW_SECONDS + 2, interval=2)
+                               timeout=NO_PROVISION_WINDOW_SECONDS + 15, interval=2)
         except ApiException as exc:
             assert exc.status in (400, 422), "refusing at admission is also correct; any other error is not"

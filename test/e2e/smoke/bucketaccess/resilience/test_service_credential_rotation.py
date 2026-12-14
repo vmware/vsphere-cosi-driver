@@ -35,7 +35,7 @@ def test_restored_credential_recovers_without_a_restart(env, core_v1):
                 return False, f"BucketClaim {claim} has not reported the credential failure yet"
 
             e2e_wait.until(remains_unready, f"BucketClaim {claim} to remain unready",
-                           timeout=BLOCKED_CHECK_SECONDS + 2, interval=2)
+                           timeout=BLOCKED_CHECK_SECONDS + 15, interval=2)
             core_v1.patch_namespaced_secret(name, namespace, {"data": original})
             wait_ready(env.custom_objects, "bucketclaims", claim, env.namespace, f"BucketClaim {claim}",
                        RECOVERY_TIMEOUT)

@@ -45,7 +45,7 @@ func (s *ProvisionerServer) ensureCredential(
 
 	stored, err := s.creds.Get(ctx, user)
 	if err != nil && !store.IsNotFound(err) {
-		return nil, fail(err)
+		return nil, s.fail("read stored access credential", err)
 	}
 
 	if stored != nil {
@@ -61,49 +61,49 @@ func (s *ProvisionerServer) ensureCredential(
 					continue
 				}
 				if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
-					return nil, fail(err)
+					return nil, s.fail("delete stale access key", err)
 				}
 			}
 			// Repeat grant: keep the key and repair the policy only when it changed.
 			existing, err := be.GetUserPolicy(ctx, user, cositypes.AccessPolicyName)
 			if err != nil && !errors.Is(err, backend.ErrNotFound) && !errors.Is(err, backend.ErrInvalidDocument) {
-				return nil, fail(err)
+				return nil, s.fail("read access policy", err)
 			}
 			if err != nil || !samePolicy(existing, document) {
 				if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
-					return nil, fail(err)
+					return nil, s.fail("repair access policy", err)
 				}
 			}
 			return stored, nil
 		case err != nil && !errors.Is(err, backend.ErrNotFound):
-			return nil, fail(err)
+			return nil, s.fail("list access keys", err)
 		}
 		s.log.Warnw("stored key is not in the ObjectStore; issuing a replacement",
 			"user", user)
 	}
 
 	if err := be.CreateUser(ctx, user); err != nil && !errors.Is(err, backend.ErrAlreadyExists) {
-		return nil, fail(err)
+		return nil, s.fail("create access user", err)
 	}
 	if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("set access policy", err)
 	}
 
 	// Nobody holds a key for this user, so any key found now is a stray from a crash
 	// between CreateAccessKey and the store, or a leftover of lost state.
 	strays, err := be.ListAccessKeys(ctx, user)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("list access keys", err)
 	}
 	for _, id := range strays {
 		if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return nil, fail(err)
+			return nil, s.fail("delete stray access key", err)
 		}
 	}
 
 	credential, err := be.CreateAccessKey(ctx, user)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("create access key", err)
 	}
 	credential.GrantFingerprint = fingerprint
 	if err := s.creds.Put(ctx, user, credential); err != nil {
@@ -111,7 +111,7 @@ func (s *ProvisionerServer) ensureCredential(
 		if delErr := be.DeleteAccessKey(ctx, user, credential.AccessKeyID); delErr != nil {
 			s.log.Warnw("unable to remove unstored access key", "user", user, "error", delErr)
 		}
-		return nil, fail(err)
+		return nil, s.fail("store access credential", err)
 	}
 	s.log.Infow("issued an access key", "user", user)
 	return &credential, nil
@@ -178,7 +178,7 @@ func (s *ProvisionerServer) DriverGenerateBucketAccessId(
 		return nil, err
 	}
 	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for access ID generation", err)
 	}
 	return &cosi.DriverGenerateBucketAccessIdResponse{AccountId: account}, nil
 }
@@ -225,20 +225,20 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 
 	unlock, err := s.locks.lockContext(ctx, "user/"+user)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("acquire access user lock", err)
 	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for access grant", err)
 	}
 
 	// Fail before creating anything when a bucket is missing.
 	for _, access := range accesses {
 		exists, err := be.BucketExists(ctx, access.Bucket)
 		if err != nil {
-			return nil, fail(err)
+			return nil, s.fail("check access bucket existence", err)
 		}
 		if !exists {
 			return nil, status.Errorf(codes.NotFound, "bucket %q does not exist", access.Bucket)
@@ -296,34 +296,34 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 
 	unlock, err := s.locks.lockContext(ctx, "user/"+user)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("acquire access user lock", err)
 	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for access revocation", err)
 	}
 
 	keys, err := be.ListAccessKeys(ctx, user)
 	if err != nil && !errors.Is(err, backend.ErrNotFound) {
-		return nil, fail(err)
+		return nil, s.fail("list access keys for revocation", err)
 	}
 	for _, id := range keys {
 		if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return nil, fail(err)
+			return nil, s.fail("delete access key", err)
 		}
 	}
 	// The user goes last. Many IAM implementations refuse DeleteUser while keys or
 	// policies remain, and this order is safe either way.
 	if err := be.DeleteUserPolicy(ctx, user, cositypes.AccessPolicyName); err != nil && !errors.Is(err, backend.ErrNotFound) {
-		return nil, fail(err)
+		return nil, s.fail("delete access policy", err)
 	}
 	if err := be.DeleteUser(ctx, user); err != nil && !errors.Is(err, backend.ErrNotFound) {
-		return nil, fail(err)
+		return nil, s.fail("delete access user", err)
 	}
 	if err := s.creds.Delete(ctx, user); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("delete stored access credential", err)
 	}
 	s.log.Infow("revoked bucket access", "user", user)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil

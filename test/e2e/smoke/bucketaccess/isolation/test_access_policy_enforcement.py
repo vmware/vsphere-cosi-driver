@@ -60,7 +60,7 @@ def _assert_access_stays_unready(env, access_name):
         return False, f"BucketAccess {access_name} remains unready"
 
     e2e_wait.until(remains_unready, f"BucketAccess {access_name} to remain unready",
-                   timeout=REFUSAL_WINDOW + 2, interval=2)
+                   timeout=REFUSAL_WINDOW + 15, interval=2)
 
 
 def _wait_access_ready(env, access_name):

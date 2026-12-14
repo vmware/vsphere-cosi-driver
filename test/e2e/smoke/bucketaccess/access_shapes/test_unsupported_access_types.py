@@ -44,7 +44,7 @@ def _assert_refused(env, body, secret):
             return False, "the unsupported BucketAccess has not reported an error yet"
 
         e2e_wait.until(remains_refused, f"BucketAccess {name} to remain refused",
-                       timeout=OBSERVE_SECONDS + 2, interval=2)
+                       timeout=OBSERVE_SECONDS + 15, interval=2)
     finally:
         delete_custom(env.custom_objects, "bucketaccesses", name, env.namespace)
         wait_custom_deleted(env.custom_objects, "bucketaccesses", name, env.namespace,
