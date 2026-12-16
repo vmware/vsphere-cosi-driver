@@ -78,7 +78,14 @@ func main() {
 
 // newProvisioner wires the COSI backend to per-ObjectStore Secrets.
 func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverOptions) (cosi.ProvisionerServer, error) {
-	namespace := cositypes.DefaultNamespace
+	// Supervisor Services run in an AppPlatform-generated svc-cosi-* namespace.
+	// Use the Downward API namespace so the Secret informer and credential store
+	// stay within the namespace whose Role grants list/watch access. Keep the
+	// legacy default for local manifests that do not set POD_NAMESPACE.
+	namespace := os.Getenv("POD_NAMESPACE")
+	if namespace == "" {
+		namespace = cositypes.DefaultNamespace
+	}
 
 	restConfig, err := rest.InClusterConfig()
 	if err != nil {
