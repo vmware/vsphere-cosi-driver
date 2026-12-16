@@ -34,7 +34,7 @@ import (
 
 func TestServiceSecretResolverUsesObjectStoreNamespaceAndName(t *testing.T) {
 	client := fake.NewSimpleClientset(&corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "store-a-ns", "store-a"), Namespace: cositypes.DefaultNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "store-a-ns", "store-a", ""), Namespace: cositypes.DefaultNamespace},
 		Data: map[string][]byte{
 			cositypes.ServiceKeyAccessKey:   []byte("A"),
 			cositypes.ServiceKeySecretKey:   []byte("S"),
@@ -58,7 +58,7 @@ func TestServiceSecretResolverUsesObjectStoreNamespaceAndName(t *testing.T) {
 func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *testing.T) {
 	client := fake.NewSimpleClientset(
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-a", "store-a"), Namespace: cositypes.DefaultNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-a", "store-a", ""), Namespace: cositypes.DefaultNamespace},
 			Data: map[string][]byte{
 				cositypes.ServiceKeyAccessKey:   []byte("A"),
 				cositypes.ServiceKeySecretKey:   []byte("S"),
@@ -67,7 +67,7 @@ func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *te
 			},
 		},
 		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-b", "store-a"), Namespace: cositypes.DefaultNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: mustSecretName(t, "team-b", "store-a", ""), Namespace: cositypes.DefaultNamespace},
 			Data: map[string][]byte{
 				cositypes.ServiceKeyAccessKey:   []byte("B"),
 				cositypes.ServiceKeySecretKey:   []byte("T"),
@@ -95,16 +95,86 @@ func TestServiceSecretResolverSeparatesSameObjectStoreNameAcrossNamespaces(t *te
 }
 
 func TestServiceSecretNameDisambiguatesNamespaceNameCollisions(t *testing.T) {
-	first, err := serviceSecretName("team", "x-prod")
+	first, err := ServiceSecretName("team", "x-prod", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := serviceSecretName("team-x", "prod")
+	second, err := ServiceSecretName("team-x", "prod", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first == second {
 		t.Fatalf("ObjectStore references resolved to the same Secret name: %q", first)
+	}
+}
+
+func TestServiceSecretNameValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		project string
+		want    string
+	}{
+		{"no project", "", "svc-cosi-team-prod-71879f889fcf"},
+		{"project a", "proj-a", "svc-cosi-team-prod-1ea8a668aac3"},
+		{"project b", "proj-b", "svc-cosi-team-prod-800a208929b0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ServiceSecretName("team", "prod", tt.project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("ServiceSecretName(team, prod, %q) = %q, want %q", tt.project, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestServiceSecretResolverSelectsSecretByProject(t *testing.T) {
+	withAccessKey := func(name, accessKey string) *corev1.Secret {
+		secret := namedSecret(name)
+		secret.Data[cositypes.ServiceKeyAccessKey] = []byte(accessKey)
+		return secret
+	}
+	client := fake.NewSimpleClientset(
+		withAccessKey(mustSecretName(t, "team", "prod", ""), "none"),
+		withAccessKey(mustSecretName(t, "team", "prod", "proj-a"), "A"),
+		withAccessKey(mustSecretName(t, "team", "prod", "proj-b"), "B"),
+	)
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+
+	tests := []struct {
+		name    string
+		project string
+		want    string
+	}{
+		{"no project", "", "none"},
+		{"project a", "proj-a", "A"},
+		{"project b", "proj-b", "B"},
+		{"surrounding spaces are ignored", " proj-a ", "A"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := resolver.Resolve(context.Background(), map[string]string{
+				cositypes.ParameterObjectStore: "team/prod",
+				cositypes.ParameterProject:     tt.project,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.AccessKey != tt.want {
+				t.Errorf("access key = %q, want %q", cfg.AccessKey, tt.want)
+			}
+		})
+	}
+
+	_, err := resolver.Resolve(context.Background(), map[string]string{
+		cositypes.ParameterObjectStore: "team/prod",
+		cositypes.ParameterProject:     "proj-c",
+	})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a project without a Secret must not fall back to another Secret, got %v", err)
 	}
 }
 
@@ -117,7 +187,7 @@ func TestServiceSecretResolverDoesNotUseLegacyName(t *testing.T) {
 }
 
 func TestServiceSecretNameRejectsOversizedName(t *testing.T) {
-	_, err := serviceSecretName("team", strings.Repeat("a", 230))
+	_, err := ServiceSecretName("team", strings.Repeat("a", 230), "")
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("oversized service Secret name code = %v, want %v: %v", status.Code(err), codes.InvalidArgument, err)
 	}
@@ -127,7 +197,7 @@ func TestServiceSecretNameRejectsOversizedName(t *testing.T) {
 }
 
 func TestServiceSecretNameAllowsNamesOverLegacyLimit(t *testing.T) {
-	name, err := serviceSecretName("team", strings.Repeat("a", 100))
+	name, err := ServiceSecretName("team", strings.Repeat("a", 100), "")
 	if err != nil {
 		t.Fatalf("a Secret name within Kubernetes' 253-character limit was rejected: %v", err)
 	}
@@ -157,9 +227,9 @@ func namedSecret(name string) *corev1.Secret {
 	}
 }
 
-func mustSecretName(t *testing.T, namespace, name string) string {
+func mustSecretName(t *testing.T, namespace, name, project string) string {
 	t.Helper()
-	n, err := serviceSecretName(namespace, name)
+	n, err := ServiceSecretName(namespace, name, project)
 	if err != nil {
 		t.Fatal(err)
 	}

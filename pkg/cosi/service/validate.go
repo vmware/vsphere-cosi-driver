@@ -72,24 +72,52 @@ func validateUserName(name string) error {
 	return nil
 }
 
+// knownParameters are the class parameters the driver accepts.
+var knownParameters = map[string]bool{
+	cositypes.ParameterObjectStore:     true,
+	cositypes.ParameterObjectStoreType: true,
+	cositypes.ParameterProject:         true,
+}
+
 // validateParameters rejects every class parameter except the ones the driver knows.
 // The backend supports neither ACLs nor encryption, so a request for them must fail loudly.
 func validateParameters(parameters map[string]string) error {
 	var unknown []string
 	for key := range parameters {
-		if key != cositypes.ParameterObjectStore {
+		if !knownParameters[key] {
 			unknown = append(unknown, key)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return invalid("unsupported parameters %v, only %q is accepted", unknown,
-			cositypes.ParameterObjectStore)
+		return invalid("unsupported parameters %v, accepted are %q, %q and %q", unknown,
+			cositypes.ParameterObjectStore, cositypes.ParameterObjectStoreType, cositypes.ParameterProject)
 	}
 	if objectStore := strings.TrimSpace(parameters[cositypes.ParameterObjectStore]); objectStore != "" {
 		if err := validateObjectStoreRef(objectStore); err != nil {
 			return err
 		}
+	}
+	if storeType, ok := parameters[cositypes.ParameterObjectStoreType]; ok &&
+		strings.TrimSpace(storeType) != cositypes.ObjectStoreTypeVSAN {
+		return invalid("parameter %q must be %q, got %q", cositypes.ParameterObjectStoreType,
+			cositypes.ObjectStoreTypeVSAN, storeType)
+	}
+	if project, ok := parameters[cositypes.ParameterProject]; ok {
+		return validateProject(strings.TrimSpace(project))
+	}
+	return nil
+}
+
+// validateProject requires a value that is also a valid label value, so it can be
+// matched by label selector.
+// TODO(CNAS-12743): confirm the format of a project ID.
+func validateProject(project string) error {
+	if project == "" {
+		return invalid("parameter %q must not be empty when set", cositypes.ParameterProject)
+	}
+	if errs := validation.IsValidLabelValue(project); len(errs) > 0 {
+		return invalid("parameter %q is invalid: %s", cositypes.ParameterProject, strings.Join(errs, "; "))
 	}
 	return nil
 }
