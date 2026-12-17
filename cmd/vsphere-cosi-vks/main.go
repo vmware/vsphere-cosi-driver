@@ -33,6 +33,8 @@ import (
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
 const (
@@ -65,12 +67,23 @@ func main() {
 		os.Exit(1)
 	}
 
+	endpoint := os.Getenv(cositypes.EnvVarEndpoint)
+	if endpoint == "" {
+		log.Errorw("COSI endpoint cannot be empty", "environment_variable", cositypes.EnvVarEndpoint)
+		os.Exit(1)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	listener, err := net.Listen("tcp", opts.healthProbeBindAddress)
+	healthListener, err := net.Listen("tcp", opts.healthProbeBindAddress)
 	if err != nil {
 		log.Errorw("unable to listen for health probes", "address", opts.healthProbeBindAddress, "error", err)
+		os.Exit(1)
+	}
+	cosiListener, err := listenCOSI(endpoint)
+	if err != nil {
+		log.Errorw("unable to listen for COSI requests", "endpoint", endpoint, "error", err)
 		os.Exit(1)
 	}
 
@@ -78,11 +91,27 @@ func main() {
 	// The driver's own setup goes here, before the driver reports ready.
 	health.ready.Store(true)
 
-	log.Infow("starting the VKS COSI driver", "health_probe_address", listener.Addr().String())
-	if err := serve(ctx, listener, health.handler()); err != nil {
+	log.Infow("starting the VKS COSI driver", "name", cositypes.Name, "endpoint", endpoint,
+		"health_probe_address", healthListener.Addr().String())
+	if err := run(ctx, healthListener, cosiListener, &health); err != nil {
 		log.Errorw("exiting on error", "error", err)
 		os.Exit(1)
 	}
+}
+
+// run serves the health endpoints and the COSI services until ctx is cancelled
+// or either server fails, and stops both before it returns.
+func run(ctx context.Context, healthListener, cosiListener net.Listener, health *probes) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make(chan error, 2)
+	go func() { results <- serve(ctx, healthListener, health.handler()) }()
+	go func() { results <- serveCOSI(ctx, cosiListener) }()
+
+	first := <-results
+	cancel()
+	return errors.Join(first, <-results)
 }
 
 // probes answers the liveness and readiness probes. It is not ready until ready
