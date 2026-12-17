@@ -537,8 +537,16 @@ def smoke(cfg, request):
             "--target-namespace must differ from --objectstore-namespace; "
             "the smoke test uses a separate claim namespace"
         )
+    system_namespace = (
+        request.config.getoption("--system-namespace")
+        or os.environ.get("COSI_SYSTEM_NAMESPACE")
+    )
+    if not system_namespace:
+        raise pytest.UsageError(
+            "--system-namespace or COSI_SYSTEM_NAMESPACE is required for Supervisor smoke tests"
+        )
     return SmokeConfig(
-        system_namespace=os.environ.get("COSI_SYSTEM_NAMESPACE", "vmware-system-cosi"),
+        system_namespace=system_namespace,
         target_namespace=target_namespace,
         objectstore_name=objectstore_name,
         objectstore_namespace=objectstore_namespace,

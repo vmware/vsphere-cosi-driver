@@ -18,6 +18,8 @@ def pytest_addoption(parser):
                      help="kubeconfig path (overrides cluster.kubeconfig in --config)")
     parser.addoption("--context", default=None,
                      help="Kubernetes context (overrides cluster.context in --config)")
+    parser.addoption("--system-namespace", default=None,
+                     help="generated Supervisor Service namespace (or set COSI_SYSTEM_NAMESPACE)")
     parser.addoption("--objectstore-name", default=None,
                      help="ObjectStore name for the COSI smoke tests")
     parser.addoption("--objectstore-namespace", default=None,

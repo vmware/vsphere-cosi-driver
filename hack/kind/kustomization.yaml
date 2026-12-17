@@ -18,8 +18,3 @@ patches:
         value: 1
       - op: remove
         path: /spec/template/spec/affinity
-      # hostNetwork pods get the node's resolv.conf unless told otherwise, so the in-cluster
-      # MinIO Service name would not resolve. Supervisor reaches its object store by address.
-      - op: add
-        path: /spec/template/spec/dnsPolicy
-        value: ClusterFirstWithHostNet
