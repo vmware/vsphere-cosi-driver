@@ -48,7 +48,7 @@ def test_shipped_config_matches_deploy_script():
     assert cfg.controller.deployment == _script_var("CONTROLLER_DEPLOY")
 
 
-def test_sidecar_uses_host_network_for_local_health_probe():
+def test_sidecar_uses_pod_network_for_health_probe():
     deploy = _supervisor_deployment()
     pod_spec = deploy["spec"]["template"]["spec"]
     sidecar = next(
@@ -56,8 +56,10 @@ def test_sidecar_uses_host_network_for_local_health_probe():
         for container in pod_spec["containers"]
         if container["name"] == "objectstorage-provisioner-sidecar"
     )
-    assert pod_spec["hostNetwork"] is True
-    assert sidecar["livenessProbe"]["httpGet"]["host"] == "127.0.0.1"
+    assert pod_spec.get("hostNetwork") is not True
+    assert "nodeSelector" not in pod_spec
+    assert "host" not in sidecar["livenessProbe"]["httpGet"]
+    assert "--health-probe-bind-address=:8081" in sidecar["args"]
 
 
 def test_sidecar_disables_metrics_listener():

@@ -9,8 +9,10 @@ import datetime
 import getpass
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -20,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Callable
 
 
@@ -32,10 +35,23 @@ POLICY_NAME = "default"
 ADMIN_SECRET = "vboss-admin-secret"
 DEFAULT_REGION = "us-east-1"
 DEFAULT_CONSUMER_IMAGE = "amazon/aws-cli:2.27.41"
+DEFAULT_SERVICE_USER = "svc-cosi"
+SERVICE_SECRET_HASH_LENGTH = 12
 
 
 class SmokeError(RuntimeError):
     pass
+
+
+def load_cosi_admin():
+    """Load the shared standard-library ObjectStore bootstrap helper."""
+    helper = Path(__file__).resolve().parents[1] / "test/e2e/smoke/cosi_admin.py"
+    spec = importlib.util.spec_from_file_location("cosi_admin", helper)
+    if spec is None or spec.loader is None:
+        raise SmokeError(f"cannot load COSI admin helper {helper}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class Runner:
@@ -190,6 +206,8 @@ class AdminClient:
                 return details
         names = ", ".join(name for name in preferred if name)
         available = ", ".join(item.get("name", "<unnamed>") for item in accounts)
+        if len(accounts) == 1:
+            return accounts[0]
         raise SmokeError(f"no account matched [{names}]; available accounts: [{available}]")
 
     def create_user(self, user: str, preferred: list[str]) -> tuple[str, str, str]:
@@ -236,8 +254,11 @@ class Credentials:
 @dataclass
 class BootstrapState:
     port_forward: PortForward
-    admin: AdminClient
+    endpoint: str
+    admin_access_key: str
+    admin_secret_key: str
     user_id: str
+    service_user: str = DEFAULT_SERVICE_USER
     user_created: bool = False
 
 
@@ -257,7 +278,9 @@ class Smoke:
         self.driver_deployment = args.driver_deployment
         self.driver_container = args.driver_container
         self.run_id = f"{time.strftime('%Y%m%d%H%M%S', time.gmtime())}-{os.getpid()}"
-        self.service_secret = f"svc-cosi-{self.objectstore_namespace}-{self.objectstore_name}"
+        self.service_secret = args.service_secret or self._service_secret_name(
+            self.objectstore_namespace, self.objectstore_name
+        )
         self.objectstore_access_policy = POLICY_NAME
         self.bucket_class = f"cosi-e2e-bc-{self.run_id}"
         self.bucket_claim = f"cosi-e2e-claim-{self.run_id}"
@@ -277,6 +300,11 @@ class Smoke:
         self.consumer_pod_created = False
         self.object_key = ""
         self.cleaned = False
+
+    @staticmethod
+    def _service_secret_name(namespace: str, name: str) -> str:
+        digest = hashlib.sha256(f"{namespace}/{name}".encode()).hexdigest()
+        return f"svc-cosi-{namespace}-{name}-{digest[:SERVICE_SECRET_HASH_LENGTH]}"
 
     def step(self, message: str) -> None:
         print(f"▶ {message}")
@@ -338,20 +366,98 @@ class Smoke:
         namespace = metadata.get("namespace")
         reference = f"{namespace}/{name}" if namespace else name
         self.step(f"Apply {kind} CR (create/update): {reference}")
-        displayed = json.loads(json.dumps(resource))
-        if kind == "BucketAccess":
-            for bucket_claim in displayed.get("spec", {}).get("bucketClaims", []):
-                if "accessSecretName" in bucket_claim:
-                    bucket_claim["accessSecretName"] = "<hidden>"
-        print(textwrap.indent(json.dumps(displayed, indent=2), "   "))
+        self.print_json(f"{kind} desired object", resource)
         self.kube.apply(resource)
+        self.wait(
+            f"{kind} {reference} is readable",
+            lambda: self.kube.exists(kind.lower(), name, namespace),
+        )
+        self.print_json(f"{kind} object returned by API", self.get_cr(resource))
         self.ok(f"{kind} CR applied: {reference}")
+
+    def apply_object(self, resource: dict, redact_secret_data: bool = False) -> None:
+        metadata = resource.get("metadata", {})
+        kind = resource.get("kind", "Unknown")
+        name = metadata.get("name", "<unnamed>")
+        namespace = metadata.get("namespace")
+        reference = f"{namespace}/{name}" if namespace else name
+        self.step(f"Apply {kind}: {reference}")
+        self.print_json(f"{kind} desired object", resource, redact_secret_data)
+        self.kube.apply(resource)
+        self.wait(
+            f"{kind} {reference} is readable",
+            lambda: self.kube.exists(kind.lower(), name, namespace),
+        )
+        self.print_json(
+            f"{kind} object returned by API",
+            self.get_resource(kind.lower(), name, namespace),
+            redact_secret_data,
+        )
+        self.ok(f"{kind} applied: {reference}")
+
+    def print_json(self, label: str, value: dict, redact_secret_data: bool = False) -> None:
+        displayed = json.loads(json.dumps(value))
+        if redact_secret_data and displayed.get("kind") == "Secret":
+            for field in ("data", "stringData"):
+                if field in displayed:
+                    displayed[field] = {
+                        key: "<redacted>" for key in displayed[field]
+                    }
+            annotations = displayed.get("metadata", {}).get("annotations", {})
+            applied = annotations.get("kubectl.kubernetes.io/last-applied-configuration")
+            if applied:
+                try:
+                    applied_object = json.loads(applied)
+                except json.JSONDecodeError:
+                    annotations["kubectl.kubernetes.io/last-applied-configuration"] = "<redacted>"
+                else:
+                    for field in ("data", "stringData"):
+                        if field in applied_object:
+                            applied_object[field] = {
+                                key: "<redacted>" for key in applied_object[field]
+                            }
+                    annotations["kubectl.kubernetes.io/last-applied-configuration"] = json.dumps(
+                        applied_object,
+                        sort_keys=True,
+                    )
+        print(f"   {label}:")
+        print(textwrap.indent(json.dumps(displayed, indent=2, sort_keys=True), "      "))
+
+    def get_cr(self, resource: dict) -> dict:
+        metadata = resource.get("metadata", {})
+        return self.get_resource(
+            resource.get("kind", "Unknown").lower(),
+            metadata["name"],
+            metadata.get("namespace"),
+        )
+
+    def get_resource(
+        self,
+        resource: str,
+        name: str,
+        namespace: str | None = None,
+    ) -> dict:
+        args = []
+        if namespace:
+            args += ["-n", namespace]
+        return self.kube.json([
+            *args,
+            "get",
+            resource,
+            name,
+        ])
 
     def secret(self, name: str, namespace: str) -> dict:
         return self.kube.json(["-n", namespace, "get", "secret", name])
 
+    def print_secret(self, name: str, namespace: str, label: str) -> dict:
+        secret = self.secret(name, namespace)
+        self.print_json(label, secret, redact_secret_data=True)
+        return secret
+
     def supervisor_cluster_id(self) -> str:
         namespace = self.kube.json(["get", "namespace", self.objectstore_namespace])
+        self.print_json("ObjectStore namespace", namespace)
         cluster_id = namespace.get("metadata", {}).get("labels", {}).get("vSphereClusterID", "")
         if not cluster_id:
             raise SmokeError(
@@ -376,16 +482,6 @@ class Smoke:
         }
         self.apply_cr(resource)
         self.objectstore_access_policy_created = True
-        self.wait(
-            "ObjectStoreAccessPolicy persisted (GET)",
-            lambda: self.kube.exists(
-                POLICY_RESOURCE, self.objectstore_access_policy, self.target_namespace
-            ),
-        )
-        current = self.kube.json([
-            "-n", self.target_namespace, "get", POLICY_RESOURCE, self.objectstore_access_policy,
-        ])
-        self.kv("GET resourceVersion", current.get("metadata", {}).get("resourceVersion", "unknown"))
         events = self.kube.json([
             "-n", self.target_namespace, "get", "events",
             "--field-selector",
@@ -408,6 +504,7 @@ class Smoke:
 
     def objectstore_info(self) -> tuple[str, str, str, str]:
         objectstore = self.kube.json(["-n", self.objectstore_namespace, "get", "objectstore", self.objectstore_name])
+        self.print_json("ObjectStore object", objectstore)
         ready = next(
             (item for item in objectstore.get("status", {}).get("conditions", [])
              if item.get("type") == "Ready"),
@@ -442,7 +539,11 @@ class Smoke:
 
     def bootstrap_service_secret(self) -> Credentials:
         if self.kube.exists("secret", self.service_secret, self.system_namespace):
-            secret = self.secret(self.service_secret, self.system_namespace)
+            secret = self.print_secret(
+                self.service_secret,
+                self.system_namespace,
+                "Existing service Secret (values redacted)",
+            )
             credentials = Credentials(
                 self.secret_value(secret, "akey"),
                 self.secret_value(secret, "secret"),
@@ -455,35 +556,72 @@ class Smoke:
             return credentials
 
         admin_secret = self.secret(ADMIN_SECRET, self.objectstore_namespace)
+        self.print_json("vBOSS admin Secret (values redacted)", admin_secret, True)
         admin_access = self.secret_value(admin_secret, "akey")
         admin_secret_key = self.secret_value(admin_secret, "secret")
         s3_endpoint, org_id, metadata_pod, cluster_iam_endpoint = self.objectstore_info()
         port_forward = PortForward(self.kube, self.objectstore_namespace, metadata_pod, 8001)
-        admin = AdminClient(f"http://127.0.0.1:{port_forward.port}", admin_access, admin_secret_key)
+        endpoint = f"http://127.0.0.1:{port_forward.port}"
+        admin = AdminClient(endpoint, admin_access, admin_secret_key)
         user = f"svc-cosi-{self.objectstore_name}"
         preferred = [org_id, "svc-cosi", self.objectstore_name]
-        user_id = ""
-        self.bootstrap = BootstrapState(port_forward, admin, user_id)
+        account_id = self.args.account_id
+        if not account_id:
+            account_id = admin.choose_account(preferred)["id"]
+        self.bootstrap = BootstrapState(
+            port_forward,
+            endpoint,
+            admin_access,
+            admin_secret_key,
+            "",
+            self.args.service_user,
+        )
         try:
-            user_id, access_key, secret_key = admin.create_user(user, preferred)
-            self.bootstrap.user_id = user_id
+            cosi_admin = load_cosi_admin()
+            old_access = os.environ.get("AWS_ACCESS_KEY_ID")
+            old_secret = os.environ.get("AWS_SECRET_ACCESS_KEY")
+            os.environ["AWS_ACCESS_KEY_ID"] = admin_access
+            os.environ["AWS_SECRET_ACCESS_KEY"] = admin_secret_key
+            try:
+                created = cosi_admin.create(SimpleNamespace(
+                    endpoint=endpoint,
+                    account_id=account_id,
+                    user=user,
+                    service_user=self.args.service_user,
+                ))
+            finally:
+                if old_access is None:
+                    os.environ.pop("AWS_ACCESS_KEY_ID", None)
+                else:
+                    os.environ["AWS_ACCESS_KEY_ID"] = old_access
+                if old_secret is None:
+                    os.environ.pop("AWS_SECRET_ACCESS_KEY", None)
+                else:
+                    os.environ["AWS_SECRET_ACCESS_KEY"] = old_secret
+            self.bootstrap.user_id = created["user_id"]
             self.bootstrap.user_created = True
-            self.kube.apply({
+            self.apply_object({
                 "apiVersion": "v1",
                 "kind": "Secret",
                 "metadata": {"name": self.service_secret, "namespace": self.system_namespace},
                 "type": "Opaque",
                 "stringData": {
-                    "akey": access_key,
-                    "secret": secret_key,
+                    "akey": created["access_key"],
+                    "secret": created["secret_key"],
                     "iamEndpoint": cluster_iam_endpoint,
                     "s3Endpoint": s3_endpoint,
                     "region": DEFAULT_REGION,
                 },
-            })
+            }, redact_secret_data=True)
             self.service_secret_created = True
-            self.kv("Mode", "created with vBOSS admin API")
-            return Credentials(access_key, secret_key, cluster_iam_endpoint, s3_endpoint, DEFAULT_REGION)
+            self.kv("Mode", "created with cosi_admin.py")
+            return Credentials(
+                created["access_key"],
+                created["secret_key"],
+                cluster_iam_endpoint,
+                s3_endpoint,
+                DEFAULT_REGION,
+            )
         except Exception:
             self.cleanup_bootstrap()
             raise
@@ -494,7 +632,26 @@ class Smoke:
         bootstrap = self.bootstrap
         try:
             if bootstrap.user_created and bootstrap.user_id:
-                bootstrap.admin.delete_user(bootstrap.user_id)
+                cosi_admin = load_cosi_admin()
+                old_access = os.environ.get("AWS_ACCESS_KEY_ID")
+                old_secret = os.environ.get("AWS_SECRET_ACCESS_KEY")
+                os.environ["AWS_ACCESS_KEY_ID"] = bootstrap.admin_access_key
+                os.environ["AWS_SECRET_ACCESS_KEY"] = bootstrap.admin_secret_key
+                try:
+                    cosi_admin.delete(SimpleNamespace(
+                        endpoint=bootstrap.endpoint,
+                        user_id=bootstrap.user_id,
+                        service_user=bootstrap.service_user,
+                    ))
+                finally:
+                    if old_access is None:
+                        os.environ.pop("AWS_ACCESS_KEY_ID", None)
+                    else:
+                        os.environ["AWS_ACCESS_KEY_ID"] = old_access
+                    if old_secret is None:
+                        os.environ.pop("AWS_SECRET_ACCESS_KEY", None)
+                    else:
+                        os.environ["AWS_SECRET_ACCESS_KEY"] = old_secret
         except Exception as error:
             self.warn(f"bootstrap IAM user cleanup failed: {error}")
         bootstrap.port_forward.stop()
@@ -522,6 +679,19 @@ class Smoke:
         statuses = obj.get("status", {}).get("containerStatuses", [])
         return bool(statuses and statuses[0].get("ready"))
 
+    def print_current(self, resource: str, name: str, namespace: str | None, label: str) -> None:
+        self.print_json(label, self.get_resource(resource, name, namespace))
+
+    def delete_resource(self, resource: str, name: str, namespace: str | None = None) -> None:
+        if self.kube.exists(resource, name, namespace):
+            current = self.get_resource(resource, name, namespace)
+            self.print_json(
+                f"{resource} object before deletion",
+                current,
+                resource == "secret",
+            )
+        self.kube.delete(resource, name, namespace)
+
     def consumer_verified(self) -> bool:
         return "object verification succeeded" in self.kube.logs(self.target_namespace, self.consumer_pod)
 
@@ -541,30 +711,32 @@ class Smoke:
                     "--endpoint-url $(cat $mount/AWS_ENDPOINT_URL) --region $(cat $mount/AWS_DEFAULT_REGION) >/dev/null || true"
                 )
                 self.kube.exec(self.target_namespace, self.consumer_pod, ["/bin/sh", "-ec", command])
-            self.kube.delete("pod", self.consumer_pod, self.target_namespace)
+            self.delete_resource("pod", self.consumer_pod, self.target_namespace)
             self.wait_absent("pod", self.consumer_pod, self.target_namespace)
         if self.bucket_access_created:
-            self.kube.delete("bucketaccess", self.bucket_access, self.target_namespace)
+            self.delete_resource("bucketaccess", self.bucket_access, self.target_namespace)
             self.wait_absent("bucketaccess", self.bucket_access, self.target_namespace)
         if self.bucket_access_class_created:
-            self.kube.delete("bucketaccessclass", self.bucket_access_class)
+            self.delete_resource("bucketaccessclass", self.bucket_access_class)
+            self.wait_absent("bucketaccessclass", self.bucket_access_class)
         if self.bucket_claim_created:
-            self.kube.delete("bucketclaim", self.bucket_claim, self.target_namespace)
+            self.delete_resource("bucketclaim", self.bucket_claim, self.target_namespace)
             self.wait_absent("bucketclaim", self.bucket_claim, self.target_namespace)
         if self.bucket_class_created:
-            self.kube.delete("bucketclass", self.bucket_class)
+            self.delete_resource("bucketclass", self.bucket_class)
+            self.wait_absent("bucketclass", self.bucket_class)
         if self.objectstore_access_policy_created:
-            self.kube.delete(
+            self.delete_resource(
                 POLICY_RESOURCE, self.objectstore_access_policy, self.target_namespace
             )
             self.wait_absent(
                 POLICY_RESOURCE, self.objectstore_access_policy, self.target_namespace
             )
         if self.service_secret_created:
-            self.kube.delete("secret", self.service_secret, self.system_namespace)
+            self.delete_resource("secret", self.service_secret, self.system_namespace)
             self.wait_secret_absent(self.service_secret, self.system_namespace, "service Secret is deleted")
         if self.target_namespace_created:
-            self.kube.delete("namespace", self.target_namespace)
+            self.delete_resource("namespace", self.target_namespace)
             self.wait_absent("namespace", self.target_namespace)
         self.cleanup_bootstrap()
 
@@ -583,7 +755,7 @@ class Smoke:
                 raise SmokeError(f"namespace not found: {namespace}")
         cluster_id = self.supervisor_cluster_id()
         if not self.kube.exists("namespace", self.target_namespace):
-            self.kube.apply({
+            self.apply_object({
                 "apiVersion": "v1",
                 "kind": "Namespace",
                 "metadata": {
@@ -592,9 +764,9 @@ class Smoke:
                 },
             })
             self.target_namespace_created = True
-            self.wait("test namespace created", lambda: self.kube.exists("namespace", self.target_namespace))
         else:
             target = self.kube.json(["get", "namespace", self.target_namespace])
+            self.print_json("Existing test namespace", target)
             target_cluster_id = target.get("metadata", {}).get("labels", {}).get("vSphereClusterID", "")
             if target_cluster_id != cluster_id:
                 raise SmokeError(
@@ -640,12 +812,12 @@ class Smoke:
             iam_endpoint = self.args.iam_endpoint or os.environ.get("COSI_IAM_ENDPOINT") or input("IAM endpoint: ")
             s3_endpoint = self.args.s3_endpoint or os.environ.get("COSI_S3_ENDPOINT") or input("S3 endpoint: ")
             self.credentials = Credentials(access_key, secret_key, iam_endpoint, s3_endpoint, self.args.region)
-            self.kube.apply({
+            self.apply_object({
                 "apiVersion": "v1", "kind": "Secret",
                 "metadata": {"name": self.service_secret, "namespace": self.system_namespace},
                 "type": "Opaque",
                 "stringData": {"akey": access_key, "secret": secret_key, "iamEndpoint": iam_endpoint, "s3Endpoint": s3_endpoint, "region": self.args.region},
-            })
+            }, redact_secret_data=True)
             self.service_secret_created = True
             self.ok("service Secret created from supplied credentials")
         else:
@@ -691,6 +863,10 @@ class Smoke:
 
         self.phase("7/14", "Wait for BucketClaim readiness")
         self.wait("BucketClaim becomes ReadyToUse", self.claim_ready)
+        self.print_json(
+            "BucketClaim object after reconciliation",
+            self.kube.json(["-n", self.target_namespace, "get", "bucketclaim", self.bucket_claim]),
+        )
         self.pause()
 
         self.phase("8/14", "Create BucketAccessClass")
@@ -719,6 +895,15 @@ class Smoke:
         self.phase("10/14", "Wait for BucketAccess and generated access Secret")
         self.wait("BucketAccess becomes ReadyToUse", self.access_ready)
         self.wait("BucketAccess Secret is created", lambda: self.kube.exists("secret", self.access_secret, self.target_namespace))
+        self.print_json(
+            "BucketAccess object after reconciliation",
+            self.kube.json(["-n", self.target_namespace, "get", "bucketaccess", self.bucket_access]),
+        )
+        self.print_secret(
+            self.access_secret,
+            self.target_namespace,
+            "BucketAccess Secret (values redacted)",
+        )
         self.ok("access Secret ready")
         self.pause()
 
@@ -753,7 +938,7 @@ echo 'Mounted BucketAccess Secret authenticated and object verification succeede
 aws s3api delete-object --bucket "$bucket" --key "$key" --endpoint-url "$endpoint" --region "$region" >/dev/null
 echo 'Object cleanup succeeded'
 sleep 3600'''
-        self.kube.apply({
+        self.apply_object({
             "apiVersion": "v1", "kind": "Pod",
             "metadata": {"name": self.consumer_pod, "namespace": self.target_namespace, "labels": {"app": "cosi-e2e-consumer"}},
             "spec": {"restartPolicy": "Never", "securityContext": {"runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534}, "containers": [{
@@ -767,7 +952,19 @@ sleep 3600'''
 
         self.phase("12/14", "Wait for the pod to write and verify an object")
         self.wait("consumer pod becomes Ready", self.pod_ready)
+        self.print_current(
+            "pod",
+            self.consumer_pod,
+            self.target_namespace,
+            "Consumer Pod after scheduling",
+        )
         self.wait("consumer pod verifies the object", self.consumer_verified)
+        self.print_current(
+            "pod",
+            self.consumer_pod,
+            self.target_namespace,
+            "Consumer Pod after object verification",
+        )
         for line in self.kube.logs(self.target_namespace, self.consumer_pod).splitlines():
             if line.startswith(("Created object:", "Object size:", "Mounted BucketAccess", "Object cleanup")):
                 print(line)
@@ -799,23 +996,45 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kubeconfig", default=os.environ.get("KUBECONFIG"))
     parser.add_argument("--context")
-    parser.add_argument("--system-namespace", default=os.environ.get("COSI_SYSTEM_NAMESPACE", "vmware-system-cosi"))
+    parser.add_argument(
+        "--system-namespace",
+        default=os.environ.get("COSI_SYSTEM_NAMESPACE"),
+        help="generated Supervisor Service namespace (or set COSI_SYSTEM_NAMESPACE)",
+    )
+    parser.add_argument(
+        "--service-secret",
+        default=os.environ.get("COSI_SERVICE_SECRET"),
+        help="override the generated service Secret name",
+    )
     parser.add_argument("--namespace", default=os.environ.get("COSI_TARGET_NAMESPACE", "smoke-os-1-ns"))
     parser.add_argument("--objectstore-name", default=os.environ.get("COSI_OBJECT_STORE_NAME", ""))
     parser.add_argument("--objectstore-namespace", default=os.environ.get("COSI_OBJECTSTORE_NAMESPACE"))
     parser.add_argument("--access-key")
     parser.add_argument("--secret-key")
+    parser.add_argument(
+        "--account-id",
+        default=os.environ.get("COSI_OBJECTSTORE_ACCOUNT_ID"),
+        help="ObjectStore account ID; if omitted, use the preferred account or the sole account",
+    )
+    parser.add_argument(
+        "--service-user",
+        default=os.environ.get("COSI_SERVICE_USER", DEFAULT_SERVICE_USER),
+        help="low-privilege ObjectStore service user created by cosi_admin.py",
+    )
     parser.add_argument("--iam-endpoint")
     parser.add_argument("--s3-endpoint")
     parser.add_argument("--region", default=os.environ.get("COSI_REGION", DEFAULT_REGION))
     parser.add_argument("--consumer-image", default=os.environ.get("COSI_CONSUMER_IMAGE", DEFAULT_CONSUMER_IMAGE))
     parser.add_argument("--driver-deployment", default=os.environ.get("COSI_DRIVER_DEPLOYMENT", "vsphere-cosi-controller"))
-    parser.add_argument("--driver-container", default=os.environ.get("COSI_DRIVER_CONTAINER", "vsphere-cosi-controller"))
+    parser.add_argument("--driver-container", default=os.environ.get("COSI_DRIVER_CONTAINER", "vsphere-cosi-driver"))
     parser.add_argument("--timeout", type=int, default=int(os.environ.get("COSI_SMOKE_TIMEOUT", "180")))
     parser.add_argument("--poll", type=int, default=int(os.environ.get("COSI_SMOKE_POLL", "5")))
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--keep-resources", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not args.system_namespace:
+        parser.error("--system-namespace or COSI_SYSTEM_NAMESPACE is required")
+    return args
 
 
 def main() -> int:
