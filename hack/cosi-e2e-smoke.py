@@ -675,7 +675,11 @@ class Smoke:
 
     def access_ready(self) -> bool:
         obj = self.kube.json(["-n", self.target_namespace, "get", "bucketaccess", self.bucket_access])
-        return obj.get("status", {}).get("readyToUse") is True
+        return any(
+            condition.get("type") == "Provisioned"
+            and condition.get("status") == "True"
+            for condition in obj.get("status", {}).get("conditions", [])
+        )
 
     def pod_ready(self) -> bool:
         obj = self.kube.json(["-n", self.target_namespace, "get", "pod", self.consumer_pod])
@@ -896,7 +900,7 @@ class Smoke:
         self.pause()
 
         self.phase("10/14", "Wait for BucketAccess and generated access Secret")
-        self.wait("BucketAccess becomes ReadyToUse", self.access_ready)
+        self.wait("BucketAccess becomes Provisioned", self.access_ready)
         self.wait("BucketAccess Secret is created", lambda: self.kube.exists("secret", self.access_secret, self.target_namespace))
         self.print_json(
             "BucketAccess object after reconciliation",
