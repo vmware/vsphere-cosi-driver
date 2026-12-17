@@ -24,7 +24,6 @@ import (
 	"strings"
 
 	"google.golang.org/grpc"
-
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )

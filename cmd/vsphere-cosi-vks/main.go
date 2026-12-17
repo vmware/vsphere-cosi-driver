@@ -33,7 +33,6 @@ import (
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 

@@ -29,7 +29,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
