@@ -24,17 +24,26 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-
-	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/health"
 )
 
-const defaultHealthProbeBindAddress = ":8081"
+const (
+	defaultHealthProbeBindAddress = ":8081"
+
+	livenessPath  = "/healthz"
+	readinessPath = "/readyz"
+
+	readHeaderTimeout = 5 * time.Second
+	shutdownTimeout   = 5 * time.Second
+)
 
 type options struct {
 	healthProbeBindAddress string
@@ -65,15 +74,64 @@ func main() {
 		os.Exit(1)
 	}
 
-	server := health.NewServer()
-	// The driver's own setup goes here, before the server reports ready.
-	server.SetReady(true)
+	var health probes
+	// The driver's own setup goes here, before the driver reports ready.
+	health.ready.Store(true)
 
 	log.Infow("starting the VKS COSI driver", "health_probe_address", listener.Addr().String())
-	if err := server.Run(ctx, listener); err != nil {
+	if err := serve(ctx, listener, health.handler()); err != nil {
 		log.Errorw("exiting on error", "error", err)
 		os.Exit(1)
 	}
+}
+
+// probes answers the liveness and readiness probes. It is not ready until ready
+// is set.
+type probes struct {
+	ready atomic.Bool
+}
+
+func (p *probes) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+livenessPath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "ok")
+	})
+	mux.HandleFunc("GET "+readinessPath, func(w http.ResponseWriter, _ *http.Request) {
+		if !p.ready.Load() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprint(w, "ok")
+	})
+	return mux
+}
+
+// serve answers requests on listener until ctx is cancelled, then shuts down
+// gracefully. It returns nil after a clean shutdown.
+func serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.Serve(listener) }()
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("health server stopped: %w", err)
+	case <-ctx.Done():
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("unable to shut down the health server: %w", err)
+	}
+	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("health server stopped: %w", err)
+	}
+	return nil
 }
 
 func parseOptions(args []string) (options, error) {
