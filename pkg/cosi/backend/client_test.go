@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -88,6 +89,18 @@ func TestProviderCachesBackendAndRefreshesOnConfigurationChange(t *testing.T) {
 	}
 	if again != rotated {
 		t.Fatal("provider did not reuse the refreshed backend")
+	}
+}
+
+func TestRedactedURLDoesNotIncludeQueryValues(t *testing.T) {
+	value, err := url.Parse("https://s3.example/bucket?X-Amz-Credential=access-key&uploadId=secret-upload-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := redactedURL(value)
+	want := "https://s3.example/bucket?X-Amz-Credential&uploadId"
+	if got != want {
+		t.Fatalf("redacted URL = %q, want %q", got, want)
 	}
 }
 

@@ -47,6 +47,8 @@ func (s *ProvisionerServer) ensureCredential(
 	if err != nil && !store.IsNotFound(err) {
 		return nil, s.fail("read stored access credential", err)
 	}
+	s.log.Debugw("ensuring ObjectStore access credential",
+		"user", user, "storedCredential", stored != nil)
 
 	if stored != nil {
 		if stored.GrantFingerprint != fingerprint {
@@ -56,6 +58,8 @@ func (s *ProvisionerServer) ensureCredential(
 		keys, err := be.ListAccessKeys(ctx, user)
 		switch {
 		case err == nil && slices.Contains(keys, stored.AccessKeyID):
+			s.log.Debugw("checked existing ObjectStore access keys",
+				"user", user, "backendKeyCount", len(keys), "storedKeyPresent", true)
 			for _, id := range keys {
 				if id == stored.AccessKeyID {
 					continue
@@ -78,6 +82,10 @@ func (s *ProvisionerServer) ensureCredential(
 		case err != nil && !errors.Is(err, backend.ErrNotFound):
 			return nil, s.fail("list access keys", err)
 		}
+		if err == nil {
+			s.log.Debugw("stored ObjectStore access key is not present",
+				"user", user, "backendKeyCount", len(keys), "storedKeyPresent", false)
+		}
 		s.log.Warnw("stored key is not in the ObjectStore; issuing a replacement",
 			"user", user)
 	}
@@ -85,9 +93,12 @@ func (s *ProvisionerServer) ensureCredential(
 	if err := be.CreateUser(ctx, user); err != nil && !errors.Is(err, backend.ErrAlreadyExists) {
 		return nil, s.fail("create access user", err)
 	}
+	s.log.Debugw("ensured ObjectStore access user", "user", user)
 	if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
 		return nil, s.fail("set access policy", err)
 	}
+	s.log.Debugw("ensured ObjectStore access policy", "user", user,
+		"policy", cositypes.AccessPolicyName)
 
 	// Nobody holds a key for this user, so any key found now is a stray from a crash
 	// between CreateAccessKey and the store, or a leftover of lost state.
@@ -95,6 +106,8 @@ func (s *ProvisionerServer) ensureCredential(
 	if err != nil {
 		return nil, s.fail("list access keys", err)
 	}
+	s.log.Debugw("checked stray ObjectStore access keys",
+		"user", user, "strayKeyCount", len(strays))
 	for _, id := range strays {
 		if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
 			return nil, s.fail("delete stray access key", err)
@@ -105,6 +118,7 @@ func (s *ProvisionerServer) ensureCredential(
 	if err != nil {
 		return nil, s.fail("create access key", err)
 	}
+	s.log.Debugw("created ObjectStore access key", "user", user)
 	credential.GrantFingerprint = fingerprint
 	if err := s.creds.Put(ctx, user, credential); err != nil {
 		// The key was never delivered. Remove it so it does not linger unowned.
@@ -113,6 +127,7 @@ func (s *ProvisionerServer) ensureCredential(
 		}
 		return nil, s.fail("store access credential", err)
 	}
+	s.log.Debugw("stored ObjectStore access credential", "user", user)
 	s.log.Infow("issued an access key", "user", user)
 	return &credential, nil
 }
@@ -123,6 +138,7 @@ func (s *ProvisionerServer) ensureCredential(
 func (s *ProvisionerServer) probe(
 	ctx context.Context,
 	be backend.ObjectStoreBackend,
+	user string,
 	credential store.Credential,
 	accesses []policy.BucketAccess) error {
 
@@ -137,11 +153,26 @@ func (s *ProvisionerServer) probe(
 	probeCtx, cancel := context.WithTimeout(ctx, s.probeTimeout)
 	defer cancel()
 
+	attempt := 0
+	s.log.Debugw("starting ObjectStore credential probe",
+		"user", user, "bucket", bucket, "mustList", mustList,
+		"accessKeySuffix", accessKeyIDSuffix(credential.AccessKeyID),
+		"probeTimeout", s.probeTimeout.String(), "s3Endpoint", be.S3Endpoint(),
+		"region", be.Region())
+
 	for {
+		attempt++
 		err := be.Probe(probeCtx, credential, bucket)
 		if err == nil || (!mustList && errors.Is(err, backend.ErrAccessDenied)) {
+			s.log.Debugw("ObjectStore credential probe succeeded",
+				"user", user, "bucket", bucket, "attempt", attempt,
+				"accessKeySuffix", accessKeyIDSuffix(credential.AccessKeyID),
+				"accessDeniedAccepted", err != nil)
 			return nil
 		}
+		s.log.Debugw("ObjectStore credential probe failed",
+			"user", user, "bucket", bucket, "attempt", attempt,
+			"accessKeySuffix", accessKeyIDSuffix(credential.AccessKeyID), "error", err)
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
@@ -149,11 +180,23 @@ func (s *ProvisionerServer) probe(
 		select {
 		case <-probeCtx.Done():
 			// The key stays stored, so the retry reuses it and mints no second key.
+			s.log.Debugw("ObjectStore credential probe timed out",
+				"user", user, "bucket", bucket, "attempts", attempt,
+				"accessKeySuffix", accessKeyIDSuffix(credential.AccessKeyID),
+				"probeTimeout", s.probeTimeout.String(), "lastError", err)
 			return status.Errorf(codes.Unavailable,
 				"the object store has not accepted the new key for bucket %q within %s: %v", bucket, s.probeTimeout, err)
 		case <-time.After(s.probeInterval):
 		}
 	}
+}
+
+func accessKeyIDSuffix(accessKeyID string) string {
+	const suffixLength = 4
+	if len(accessKeyID) <= suffixLength {
+		return accessKeyID
+	}
+	return accessKeyID[len(accessKeyID)-suffixLength:]
 }
 
 // DriverGenerateBucketAccessId is phase 1 of access provisioning. The account
@@ -180,6 +223,9 @@ func (s *ProvisionerServer) DriverGenerateBucketAccessId(
 	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
 		return nil, s.fail("select backend for access ID generation", err)
 	}
+	s.log.Debugw("generated COSI BucketAccess account ID",
+		"accountID", account, "objectStore", req.GetParameters()[cositypes.ParameterObjectStore],
+		"project", req.GetParameters()[cositypes.ParameterProject])
 	return &cosi.DriverGenerateBucketAccessIdResponse{AccountId: account}, nil
 }
 
@@ -212,6 +258,14 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	if err != nil {
 		return nil, err
 	}
+	bucketIDs := make([]string, 0, len(accesses))
+	for _, access := range accesses {
+		bucketIDs = append(bucketIDs, access.Bucket)
+	}
+	s.log.Debugw("granting COSI BucketAccess",
+		"accountID", user, "objectStore", req.GetParameters()[cositypes.ParameterObjectStore],
+		"project", req.GetParameters()[cositypes.ParameterProject],
+		"buckets", bucketIDs)
 	for _, access := range accesses {
 		if err := s.authorizeBucket(ctx, access.Bucket, req.GetParameters()); err != nil {
 			return nil, err
@@ -233,6 +287,14 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	if err != nil {
 		return nil, s.fail("select backend for access grant", err)
 	}
+	iamEndpoint := "<unavailable>"
+	if reporter, ok := be.(interface{ IAMEndpoint() string }); ok {
+		iamEndpoint = reporter.IAMEndpoint()
+	}
+	s.log.Debugw("selected ObjectStore backend for BucketAccess",
+		"accountID", user, "objectStore", req.GetParameters()[cositypes.ParameterObjectStore],
+		"project", req.GetParameters()[cositypes.ParameterProject],
+		"iamEndpoint", iamEndpoint, "s3Endpoint", be.S3Endpoint(), "region", be.Region())
 
 	// Fail before creating anything when a bucket is missing.
 	for _, access := range accesses {
@@ -249,7 +311,7 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	if err != nil {
 		return nil, err
 	}
-	if err := s.probe(ctx, be, *credential, accesses); err != nil {
+	if err := s.probe(ctx, be, user, *credential, accesses); err != nil {
 		return nil, err
 	}
 
