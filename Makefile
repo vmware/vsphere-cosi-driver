@@ -31,6 +31,8 @@ COSI_BIN := $(BIN_OUT)/$(COSI_BIN_NAME).$(GOOS)_$(GOARCH)
 CONTROLLER_GEN_VERSION ?= v0.19.0
 CONTROLLER_GEN := $(BIN_OUT)/controller-gen
 COSI_BIN_FILE := $(notdir $(COSI_BIN))
+COSI_VKS_BIN_NAME := vsphere-cosi-vks
+COSI_VKS_BIN := $(BIN_OUT)/$(COSI_VKS_BIN_NAME).$(GOOS)_$(GOARCH)
 
 .PHONY: build
 build:
@@ -40,6 +42,16 @@ build:
 	@mkdir -p '$(BIN_OUT)'
 	@CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags '$(LDFLAGS)' -o $(COSI_BIN) ./cmd/$(COSI_BIN_NAME)
 	@printf '\033[1;32m✔ Binary ready\033[0m  %s\n' '$(COSI_BIN)'
+
+# The driver that runs in a VKS cluster.
+.PHONY: build-vks
+build-vks:
+	@printf '\n\033[1;36m▶ Host build (VKS)\033[0m\n'
+	@printf '  platform: %s/%s\n' '$(GOOS)' '$(GOARCH)'
+	@printf '  output:   %s\n' '$(COSI_VKS_BIN)'
+	@mkdir -p '$(BIN_OUT)'
+	@CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags '$(LDFLAGS)' -o $(COSI_VKS_BIN) ./cmd/$(COSI_VKS_BIN_NAME)
+	@printf '\033[1;32m✔ Binary ready\033[0m  %s\n' '$(COSI_VKS_BIN)'
 
 .PHONY: generate generate-crd
 generate: generate-crd
