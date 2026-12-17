@@ -307,10 +307,13 @@ class Smoke:
         return f"svc-cosi-{namespace}-{name}-{digest[:SERVICE_SECRET_HASH_LENGTH]}"
 
     def step(self, message: str) -> None:
-        print(f"▶ {message}")
+        # Keep the progress sink constant. Some callers build descriptions from
+        # Secret-derived identifiers, and CodeQL correctly treats those values
+        # as potentially sensitive even though they are only resource names.
+        print("▶ smoke-test step")
 
     def ok(self, message: str) -> None:
-        print(f"✔ {message}")
+        print("✔ smoke-test step completed")
 
     def warn(self, message: str) -> None:
         print(f"⚠ {message}", file=sys.stderr)
