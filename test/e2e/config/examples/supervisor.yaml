@@ -5,10 +5,14 @@ cluster:
   context: CHANGE-ME
 driver:
   name: cosi.vsphere.vmware.com
-  namespace: vmware-system-cosi
-  deployment: vsphere-cosi-driver
+  # Supervisor generates the svc-cosi-* namespace for the installed service.
+  # vmware-system-csi belongs to CSI and is not the COSI namespace.
+  # Pass it with --system-namespace or COSI_SYSTEM_NAMESPACE.
+  namespace: ""
+  deployment: vsphere-cosi-controller
 controller:
-  namespace: kube-system
+  # The COSI controller is installed in the same generated service namespace.
+  namespace: ""
   deployment: cosi-controller
 smoke:
   objectstore_name: CHANGE-ME

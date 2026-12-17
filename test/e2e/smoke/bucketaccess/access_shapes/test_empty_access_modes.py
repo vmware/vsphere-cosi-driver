@@ -6,7 +6,7 @@ import pytest
 from kubernetes.client.rest import ApiException
 
 import e2e_wait
-from smoke.support.k8s import COSI_GROUP, COSI_VERSION, delete_custom, get_custom
+from smoke.support.k8s import COSI_GROUP, COSI_VERSION, condition_true, delete_custom, get_custom
 from smoke.support.resources import access_body
 
 pytestmark = [pytest.mark.bucketaccess, pytest.mark.access_shapes]
@@ -25,7 +25,7 @@ def test_access_without_any_mode_is_refused(env, bucket_claim):
     try:
         def reports_an_error():
             status = get_custom(env.custom_objects, "bucketaccesses", name, env.namespace).get("status", {})
-            assert status.get("readyToUse") is not True, "a BucketAccess without modes became ready"
+            assert not condition_true(status, "Provisioned"), "a BucketAccess without modes became provisioned"
             return bool(status.get("error")), "no error reported yet"
 
         e2e_wait.until(reports_an_error, "an error on the BucketAccess without modes",
