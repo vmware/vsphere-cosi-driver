@@ -1,0 +1,156 @@
+kind: Namespace
+apiVersion: v1
+metadata:
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+  name: vmware-system-cosi
+---
+kind: ServiceAccount
+apiVersion: v1
+metadata:
+  name: vsphere-cosi-vks
+  namespace: vmware-system-cosi
+---
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: vsphere-cosi-vks-role
+rules:
+  - apiGroups: ["objectstorage.k8s.io"]
+    resources: ["buckets", "bucketaccesses"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["objectstorage.k8s.io"]
+    resources: ["buckets/status", "bucketaccesses/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["objectstorage.k8s.io"]
+    resources: ["buckets/finalizers", "bucketaccesses/finalizers"]
+    verbs: ["update"]
+  # Sidecar: writes the BucketAccess Secret in the workload's namespace.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "watch", "list", "delete", "update", "create"]
+---
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: vsphere-cosi-vks-binding
+subjects:
+  - kind: ServiceAccount
+    name: vsphere-cosi-vks
+    namespace: vmware-system-cosi
+roleRef:
+  kind: ClusterRole
+  name: vsphere-cosi-vks-role
+  apiGroup: rbac.authorization.k8s.io
+---
+kind: Deployment
+apiVersion: apps/v1
+metadata:
+  name: vsphere-cosi-vks
+  namespace: vmware-system-cosi
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  selector:
+    matchLabels:
+      app: vsphere-cosi-vks
+  template:
+    metadata:
+      labels:
+        app: vsphere-cosi-vks
+        role: vsphere-cosi
+    spec:
+      serviceAccountName: vsphere-cosi-vks
+      containers:
+        - name: objectstorage-provisioner-sidecar
+          image: localhost:5000/vmware/cosi-provisioner-sidecar:<cosi_sidecar_ver>
+          args:
+            - "--leader-elect"
+            - "--health-probe-bind-address=:8081"
+            - "--metrics-bind-address=0"
+          env:
+            - name: COSI_ENDPOINT
+              value: "unix:///var/lib/cosi/cosi.sock"
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65533
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - mountPath: /var/lib/cosi
+              name: socket-dir
+        - name: vsphere-cosi-vks-driver
+          image: localhost:5000/vmware/vsphere-cosi-vks:<vsphere_cosi_vks_ver>
+          args:
+            # The sidecar already listens on 8081 in this pod.
+            - "--health-probe-bind-address=:8082"
+          env:
+            - name: COSI_ENDPOINT
+              value: "unix:///var/lib/cosi/cosi.sock"
+          imagePullPolicy: "IfNotPresent"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65533
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8082
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8082
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8082
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - mountPath: /var/lib/cosi
+              name: socket-dir
+      volumes:
+        - name: socket-dir
+          emptyDir: {}
