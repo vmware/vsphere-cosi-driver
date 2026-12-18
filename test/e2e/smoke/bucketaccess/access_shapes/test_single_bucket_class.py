@@ -6,7 +6,7 @@ import pytest
 from kubernetes.client.rest import ApiException
 
 import e2e_wait
-from smoke.support.k8s import get_custom
+from smoke.support.k8s import condition_true, get_custom
 from smoke.support.modes import DATA_RW
 from smoke.support.resources import bucket_access, temporary_claim, unique
 
@@ -25,8 +25,8 @@ def test_access_over_two_claims_is_refused_and_issues_no_key(env):
 
                 def remains_refused():
                     access = get_custom(env.custom_objects, "bucketaccesses", name, env.namespace)
-                    assert access.get("status", {}).get("readyToUse") is not True, (
-                        "a multiple-claim BucketAccess became ready")
+                    assert not condition_true(access.get("status", {}), "Provisioned"), (
+                        "a multiple-claim BucketAccess became provisioned")
                     for secret in (secret_1, secret_2):
                         try:
                             env.core_v1.read_namespaced_secret(secret, env.namespace)

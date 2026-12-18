@@ -9,7 +9,7 @@ from kubernetes.client.rest import ApiException
 
 import e2e_wait
 from smoke.support.credentials import read_credentials
-from smoke.support.k8s import COSI_GROUP, COSI_VERSION, get_custom, wait_custom_deleted
+from smoke.support.k8s import COSI_GROUP, COSI_VERSION, condition_true, get_custom, wait_custom_deleted
 from smoke.support.modes import DATA_RW
 from smoke.support.resources import access_body, temporary_claim
 from smoke.support.workload import DENIED, delete_object, put_object, run_probe, statuses
@@ -38,8 +38,9 @@ def test_many_accesses_on_one_bucket_all_become_ready(env):
 
             def all_ready():
                 pending = [name for name in names
-                           if not get_custom(env.custom_objects, "bucketaccesses", name, env.namespace)
-                           .get("status", {}).get("readyToUse")]
+                           if not condition_true(
+                               get_custom(env.custom_objects, "bucketaccesses", name, env.namespace)
+                               .get("status", {}), "Provisioned")]
                 return not pending, f"{len(pending)} of {count} not ready"
 
             e2e_wait.until(all_ready, f"{count} accesses", timeout=timeout, interval=10)

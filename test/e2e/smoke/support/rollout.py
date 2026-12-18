@@ -4,7 +4,7 @@ import datetime
 
 import e2e_wait
 
-COSI_CONTROLLER = ("cosi-controller", "kube-system")
+COSI_CONTROLLER = "cosi-controller"
 COSI_CONTROLLER_SELECTOR = "app=container-object-storage-interface-controller"
 
 
@@ -14,7 +14,8 @@ def restart_cosi_controller(env):
     A rolling restart deadlocks: the Deployment runs on the host network with fixed ports and
     maxUnavailable 0, so the replacement pod cannot bind while the old one still runs.
     """
-    deployment, namespace = COSI_CONTROLLER
+    deployment = COSI_CONTROLLER
+    namespace = env.smoke.system_namespace
     for pod in env.core_v1.list_namespaced_pod(namespace, label_selector=COSI_CONTROLLER_SELECTOR).items:
         env.core_v1.delete_namespaced_pod(pod.metadata.name, namespace)
 

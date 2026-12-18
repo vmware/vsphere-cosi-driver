@@ -13,9 +13,11 @@ from smoke.conftest import (  # noqa: F401  (re-exports)
     POLICY_PLURAL,
     POLICY_VERSION,
     _delete_custom as delete_custom,
+    _condition_true as condition_true,
     _get_custom as get_custom,
     _wait_custom_deleted as wait_custom_deleted,
     _wait_pod_deleted as wait_pod_deleted,
+    _wait_provisioned as wait_provisioned,
     _wait_ready as wait_ready,
     _wait_secret_deleted as wait_secret_deleted,
 )

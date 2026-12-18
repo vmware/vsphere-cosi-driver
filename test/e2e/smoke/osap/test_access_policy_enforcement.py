@@ -13,8 +13,8 @@ import pytest
 
 import e2e_wait
 from smoke.support.k8s import (
-    COSI_GROUP, COSI_VERSION, POLICY_GROUP, POLICY_NAME, POLICY_PLURAL, POLICY_VERSION, get_custom,
-    wait_custom_deleted, wait_ready,
+    COSI_GROUP, COSI_VERSION, POLICY_GROUP, POLICY_NAME, POLICY_PLURAL, POLICY_VERSION, condition_true,
+    get_custom, wait_custom_deleted, wait_provisioned, wait_ready,
 )
 from smoke.support.modes import DATA_RW
 from smoke.support.policy import allowed_stores, get_policy, policy_absent
@@ -53,7 +53,7 @@ def _assert_access_stays_unready(env, access_name):
 
     def remains_unready():
         status = get_custom(env.custom_objects, "bucketaccesses", access_name, env.namespace).get("status", {})
-        assert status.get("accessGranted") is not True and status.get("readyToUse") is not True, (
+        assert status.get("accessGranted") is not True and not condition_true(status, "Provisioned"), (
             f"BucketAccess {access_name} was granted although the policy does not allow the store: {status}")
         if time.monotonic() >= deadline:
             return True, ""
@@ -64,8 +64,8 @@ def _assert_access_stays_unready(env, access_name):
 
 
 def _wait_access_ready(env, access_name):
-    wait_ready(env.custom_objects, "bucketaccesses", access_name, env.namespace,
-               f"BucketAccess {access_name}", env.smoke.timeout * 2)
+    wait_provisioned(env.custom_objects, "bucketaccesses", access_name, env.namespace,
+                     f"BucketAccess {access_name}", env.smoke.timeout * 2)
 
 
 @pytest.fixture(scope="module")

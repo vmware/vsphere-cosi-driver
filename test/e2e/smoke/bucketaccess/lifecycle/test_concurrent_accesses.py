@@ -7,7 +7,8 @@ import pytest
 import e2e_wait
 from smoke.support.credentials import read_credentials
 from smoke.support.k8s import (
-    COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted, wait_secret_deleted,
+    COSI_GROUP, COSI_VERSION, condition_true, delete_custom, get_custom, wait_custom_deleted,
+    wait_secret_deleted,
 )
 from smoke.support.modes import DATA_RW
 from smoke.support.resources import access_body, temporary_claim
@@ -34,8 +35,9 @@ def test_concurrent_create_restart_and_delete(env):
 
             def all_ready():
                 pending = [n for n in names
-                           if not get_custom(env.custom_objects, "bucketaccesses", n, env.namespace)
-                           .get("status", {}).get("readyToUse")]
+                           if not condition_true(
+                               get_custom(env.custom_objects, "bucketaccesses", n, env.namespace)
+                               .get("status", {}), "Provisioned")]
                 return not pending, f"{len(pending)} of {COUNT} not ready"
 
             e2e_wait.until(all_ready, f"{COUNT} concurrent accesses", timeout=timeout, interval=10)

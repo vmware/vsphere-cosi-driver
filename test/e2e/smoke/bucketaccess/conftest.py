@@ -18,7 +18,8 @@ import e2e_wait
 from smoke.support import oracle
 from smoke.support.credentials import read_credentials, read_service_credentials
 from smoke.support.k8s import (
-    COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted, wait_ready, wait_secret_deleted,
+    COSI_GROUP, COSI_VERSION, condition_true, delete_custom, get_custom, wait_custom_deleted,
+    wait_ready, wait_secret_deleted,
 )
 from smoke.support.resources import access_body
 from smoke.support.workload import parse_user_policy, run_probe
@@ -93,8 +94,8 @@ def matrix_accesses(env, bucket_claim):
             pending = []
             for name, _ in created:
                 status = get_custom(env.custom_objects, "bucketaccesses", name, env.namespace).get("status", {})
-                if status.get("readyToUse") is not True:
-                    pending.append(f"{name}: {status.get('error') or 'not ready'}")
+                if not condition_true(status, "Provisioned"):
+                    pending.append(f"{name}: {status.get('error') or 'not provisioned'}")
             return not pending, f"{len(pending)} not ready, first: {pending[:1]}"
 
         e2e_wait.until(all_ready, f"{len(created)} matrix BucketAccesses", timeout=timeout, interval=5)

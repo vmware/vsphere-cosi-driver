@@ -19,8 +19,21 @@ package main
 import (
 	"testing"
 
+	"go.uber.org/zap"
 	"k8s.io/client-go/rest"
 )
+
+func TestNewLoggerSupportsDebugLevel(t *testing.T) {
+	t.Setenv("VSPHERE_COSI_LOG_LEVEL", "debug")
+	log, err := newLogger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = log.Sync() }()
+	if !log.Desugar().Core().Enabled(zap.DebugLevel) {
+		t.Fatal("debug logging is not enabled")
+	}
+}
 
 func TestConfigureKubernetesClient(t *testing.T) {
 	options, err := parseDriverOptions(nil)
