@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/rest"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
@@ -73,6 +74,20 @@ func NewSupervisorClient(cfg *config.Config) (SupervisorClient, error) {
 // NewGuestClient returns a GuestClient that reads through c.
 func NewGuestClient(c client.Client) GuestClient {
 	return ctrlGuest{c: c}
+}
+
+// NewInClusterGuestClient returns a GuestClient for the cluster the process runs
+// in, with the credentials of its service account.
+func NewInClusterGuestClient() (GuestClient, error) {
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("unable to load the in-cluster configuration: %w", err)
+	}
+	c, err := client.New(cfg, client.Options{Scheme: Scheme()})
+	if err != nil {
+		return nil, fmt.Errorf("unable to create the guest client: %w", err)
+	}
+	return ctrlGuest{c: c}, nil
 }
 
 type ctrlSupervisor struct {
