@@ -84,9 +84,10 @@ func supervisorBucket(info map[string]string) *cosiv1alpha2.Bucket {
 }
 
 var s3Info = map[string]string{
-	string(cosiv1alpha2.BucketInfoVar_S3_BucketName): "real-bucket",
-	string(cosiv1alpha2.BucketInfoVar_S3_Endpoint):   "https://s3.example.test",
-	string(cosiv1alpha2.BucketInfoVar_S3_Region):     "region-1",
+	string(cosiv1alpha2.BucketInfoVar_S3_BucketName):      "real-bucket",
+	string(cosiv1alpha2.BucketInfoVar_S3_Endpoint):        "https://s3.example.test",
+	string(cosiv1alpha2.BucketInfoVar_S3_Region):          "region-1",
+	string(cosiv1alpha2.BucketInfoVar_S3_AddressingStyle): "path",
 }
 
 func newFixture(t *testing.T, guest, supervisor []client.Object) *fixture {
@@ -245,7 +246,8 @@ func TestDriverCreateBucket(t *testing.T) {
 
 			if tc.want == codes.OK {
 				s3 := resp.GetBucketInfo().GetS3()
-				if s3.GetBucketName() != "real-bucket" || s3.GetEndpoint() != "https://s3.example.test" || s3.GetRegion() != "region-1" {
+				if s3.GetBucketName() != "real-bucket" || s3.GetEndpoint() != "https://s3.example.test" || s3.GetRegion() != "region-1" ||
+					s3.GetAddressingStyle().GetStyle() != cosi.S3AddressingStyle_PATH {
 					t.Fatalf("bucket info = %v", s3)
 				}
 			}
@@ -315,4 +317,31 @@ func TestDriverDeleteBucket(t *testing.T) {
 	}
 	_, err = f.p.DriverDeleteBucket(ctx, &cosi.DriverDeleteBucketRequest{BucketId: "other"})
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+func TestS3BucketInfoAddressingStyle(t *testing.T) {
+	tests := []struct {
+		name      string
+		style     string
+		want      codes.Code
+		wantStyle cosi.S3AddressingStyle_Style
+	}{
+		{name: "path", style: "path", want: codes.OK, wantStyle: cosi.S3AddressingStyle_PATH},
+		{name: "virtual", style: "virtual", want: codes.OK, wantStyle: cosi.S3AddressingStyle_VIRTUAL},
+		{name: "not published yet", style: "", want: codes.Unavailable},
+		{name: "unknown value", style: "dns", want: codes.Internal},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			info := map[string]string{
+				string(cosiv1alpha2.BucketInfoVar_S3_BucketName):      "real-bucket",
+				string(cosiv1alpha2.BucketInfoVar_S3_AddressingStyle): tc.style,
+			}
+			got, err := s3BucketInfo(supervisorBucket(info))
+			wantCode(t, err, tc.want)
+			if tc.want == codes.OK && got.GetS3().GetAddressingStyle().GetStyle() != tc.wantStyle {
+				t.Fatalf("addressing style = %v, want %v", got.GetS3().GetAddressingStyle().GetStyle(), tc.wantStyle)
+			}
+		})
+	}
 }

@@ -216,7 +216,8 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 				t.Fatalf("credentials = %v", got)
 			}
 			if len(resp.GetBuckets()) != 1 || resp.GetBuckets()[0].GetBucketId() != testBucketID ||
-				resp.GetBuckets()[0].GetBucketInfo().GetS3().GetBucketName() != "real-bucket" {
+				resp.GetBuckets()[0].GetBucketInfo().GetS3().GetBucketName() != "real-bucket" ||
+				resp.GetBuckets()[0].GetBucketInfo().GetS3().GetAddressingStyle().GetStyle() != cosi.S3AddressingStyle_PATH {
 				t.Fatalf("buckets = %v", resp.GetBuckets())
 			}
 		})
