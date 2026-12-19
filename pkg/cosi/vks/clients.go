@@ -20,8 +20,11 @@ import (
 	"context"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,17 +41,25 @@ type SupervisorClient interface {
 	DeleteBucketClaim(ctx context.Context, name string) error
 	// GetBucket reads a Supervisor Bucket, which is cluster-scoped.
 	GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error)
+	GetBucketAccess(ctx context.Context, name string) (*cosiv1alpha2.BucketAccess, error)
+	CreateBucketAccess(ctx context.Context, access *cosiv1alpha2.BucketAccess) error
+	DeleteBucketAccess(ctx context.Context, name string) error
+	GetSecret(ctx context.Context, name string) (*corev1.Secret, error)
 }
 
 // GuestClient is the part of the guest cluster's API the provisioner uses.
 type GuestClient interface {
 	GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error)
 	GetBucketClaim(ctx context.Context, namespace, name string) (*cosiv1alpha2.BucketClaim, error)
+	// FindBucketAccess returns the BucketAccess with the given UID. The access
+	// RPCs carry the UID but not the namespace or name.
+	FindBucketAccess(ctx context.Context, uid types.UID) (*cosiv1alpha2.BucketAccess, error)
 }
 
-// Scheme returns a scheme that knows the COSI types.
+// Scheme returns a scheme that knows the COSI types and Secrets.
 func Scheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(cosiv1alpha2.AddToScheme(scheme))
 	return scheme
 }
@@ -101,6 +112,35 @@ func (s ctrlSupervisor) GetBucket(ctx context.Context, name string) (*cosiv1alph
 	return bucket, nil
 }
 
+func (s ctrlSupervisor) GetBucketAccess(ctx context.Context, name string) (*cosiv1alpha2.BucketAccess, error) {
+	access := &cosiv1alpha2.BucketAccess{}
+	if err := s.c.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: name}, access); err != nil {
+		return nil, err
+	}
+	return access, nil
+}
+
+func (s ctrlSupervisor) CreateBucketAccess(ctx context.Context, access *cosiv1alpha2.BucketAccess) error {
+	if access.Namespace != s.namespace {
+		return fmt.Errorf("access namespace %q is not the hosting namespace %q", access.Namespace, s.namespace)
+	}
+	return s.c.Create(ctx, access)
+}
+
+func (s ctrlSupervisor) DeleteBucketAccess(ctx context.Context, name string) error {
+	return s.c.Delete(ctx, &cosiv1alpha2.BucketAccess{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: name},
+	})
+}
+
+func (s ctrlSupervisor) GetSecret(ctx context.Context, name string) (*corev1.Secret, error) {
+	secret := &corev1.Secret{}
+	if err := s.c.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: name}, secret); err != nil {
+		return nil, err
+	}
+	return secret, nil
+}
+
 type ctrlGuest struct {
 	c client.Client
 }
@@ -119,4 +159,17 @@ func (g ctrlGuest) GetBucketClaim(ctx context.Context, namespace, name string) (
 		return nil, err
 	}
 	return claim, nil
+}
+
+func (g ctrlGuest) FindBucketAccess(ctx context.Context, uid types.UID) (*cosiv1alpha2.BucketAccess, error) {
+	list := &cosiv1alpha2.BucketAccessList{}
+	if err := g.c.List(ctx, list); err != nil {
+		return nil, err
+	}
+	for i := range list.Items {
+		if list.Items[i].UID == uid {
+			return &list.Items[i], nil
+		}
+	}
+	return nil, apierrors.NewNotFound(cosiv1alpha2.GroupVersion.WithResource("bucketaccesses").GroupResource(), string(uid))
 }
