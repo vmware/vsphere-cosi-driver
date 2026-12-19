@@ -1,0 +1,122 @@
+/*
+Copyright 2026 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package vks
+
+import (
+	"context"
+	"fmt"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
+)
+
+// SupervisorClient is the part of the Supervisor API the provisioner uses. It
+// is scoped to the Supervisor namespace that hosts the cluster. Its methods
+// return the errors of the Kubernetes API, so callers test them with the
+// apierrors helpers.
+type SupervisorClient interface {
+	GetBucketClaim(ctx context.Context, name string) (*cosiv1alpha2.BucketClaim, error)
+	CreateBucketClaim(ctx context.Context, claim *cosiv1alpha2.BucketClaim) error
+	DeleteBucketClaim(ctx context.Context, name string) error
+	// GetBucket reads a Supervisor Bucket, which is cluster-scoped.
+	GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error)
+}
+
+// GuestClient is the part of the guest cluster's API the provisioner uses.
+type GuestClient interface {
+	GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error)
+	GetBucketClaim(ctx context.Context, namespace, name string) (*cosiv1alpha2.BucketClaim, error)
+}
+
+// Scheme returns a scheme that knows the COSI types.
+func Scheme() *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(cosiv1alpha2.AddToScheme(scheme))
+	return scheme
+}
+
+// NewSupervisorClient returns a SupervisorClient for the Supervisor that cfg points at.
+func NewSupervisorClient(cfg *config.Config) (SupervisorClient, error) {
+	c, err := client.New(cfg.Rest, client.Options{Scheme: Scheme()})
+	if err != nil {
+		return nil, fmt.Errorf("unable to create the Supervisor client: %w", err)
+	}
+	return ctrlSupervisor{c: c, namespace: cfg.Cluster.Namespace}, nil
+}
+
+// NewGuestClient returns a GuestClient that reads through c.
+func NewGuestClient(c client.Client) GuestClient {
+	return ctrlGuest{c: c}
+}
+
+type ctrlSupervisor struct {
+	c         client.Client
+	namespace string
+}
+
+func (s ctrlSupervisor) GetBucketClaim(ctx context.Context, name string) (*cosiv1alpha2.BucketClaim, error) {
+	claim := &cosiv1alpha2.BucketClaim{}
+	if err := s.c.Get(ctx, client.ObjectKey{Namespace: s.namespace, Name: name}, claim); err != nil {
+		return nil, err
+	}
+	return claim, nil
+}
+
+func (s ctrlSupervisor) CreateBucketClaim(ctx context.Context, claim *cosiv1alpha2.BucketClaim) error {
+	if claim.Namespace != s.namespace {
+		return fmt.Errorf("claim namespace %q is not the hosting namespace %q", claim.Namespace, s.namespace)
+	}
+	return s.c.Create(ctx, claim)
+}
+
+func (s ctrlSupervisor) DeleteBucketClaim(ctx context.Context, name string) error {
+	return s.c.Delete(ctx, &cosiv1alpha2.BucketClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.namespace, Name: name},
+	})
+}
+
+func (s ctrlSupervisor) GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error) {
+	bucket := &cosiv1alpha2.Bucket{}
+	if err := s.c.Get(ctx, client.ObjectKey{Name: name}, bucket); err != nil {
+		return nil, err
+	}
+	return bucket, nil
+}
+
+type ctrlGuest struct {
+	c client.Client
+}
+
+func (g ctrlGuest) GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error) {
+	bucket := &cosiv1alpha2.Bucket{}
+	if err := g.c.Get(ctx, client.ObjectKey{Name: name}, bucket); err != nil {
+		return nil, err
+	}
+	return bucket, nil
+}
+
+func (g ctrlGuest) GetBucketClaim(ctx context.Context, namespace, name string) (*cosiv1alpha2.BucketClaim, error) {
+	claim := &cosiv1alpha2.BucketClaim{}
+	if err := g.c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, claim); err != nil {
+		return nil, err
+	}
+	return claim, nil
+}
