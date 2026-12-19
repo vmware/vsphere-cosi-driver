@@ -44,8 +44,19 @@ const (
 	CredentialSecretPrefix = "cosi-cred-"
 
 	// ParameterObjectStore names the ObjectStore (namespace/name); the reference
-	// selects svc-cosi-<namespace>-<name> in the driver's namespace.
+	// selects svc-cosi-<namespace>-<name>-<hash> in the driver's namespace.
 	ParameterObjectStore = "objectStore"
+
+	// ParameterProject names the project whose identity the class uses. It is part
+	// of the service Secret's name, so one ObjectStore can serve several projects.
+	ParameterProject = "project"
+
+	// ParameterObjectStoreType names the kind of object store behind the class.
+	// A class without it is a vSAN class.
+	ParameterObjectStoreType = "objectStoreType"
+
+	// ObjectStoreTypeVSAN is the only object store type the driver supports.
+	ObjectStoreTypeVSAN = "vsan"
 
 	// ObjectStoreAccessPolicyGroup identifies the vSphere COSI policy API.
 	ObjectStoreAccessPolicyGroup                   = "objectstorage.vsphere.vmware.com"

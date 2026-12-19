@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -66,6 +67,67 @@ func TestValidateObjectStoreRef(t *testing.T) {
 	}
 }
 
+// TestValidateParameters verifies which class parameters are accepted: the store
+// reference, an optional vsan store type and an optional project.
+func TestValidateParameters(t *testing.T) {
+	store := "team-a/store-a"
+	for _, test := range []struct {
+		name       string
+		parameters map[string]string
+		ok         bool
+	}{
+		{name: "store only", parameters: map[string]string{"objectStore": store}, ok: true},
+		{name: "vsan type", parameters: map[string]string{"objectStore": store, "objectStoreType": "vsan"}, ok: true},
+		{name: "project", parameters: map[string]string{"objectStore": store, "project": "proj-a"}, ok: true},
+		{name: "type and project", parameters: map[string]string{
+			"objectStore": store, "objectStoreType": "vsan", "project": "proj-a"}, ok: true},
+		{name: "project with spaces is trimmed", parameters: map[string]string{
+			"objectStore": store, "project": " proj-a "}, ok: true},
+		{name: "unknown type", parameters: map[string]string{"objectStore": store, "objectStoreType": "ceph"}},
+		{name: "empty type", parameters: map[string]string{"objectStore": store, "objectStoreType": ""}},
+		{name: "empty project", parameters: map[string]string{"objectStore": store, "project": ""}},
+		{name: "blank project", parameters: map[string]string{"objectStore": store, "project": "  "}},
+		{name: "project with a slash", parameters: map[string]string{"objectStore": store, "project": "a/b"}},
+		{name: "project too long", parameters: map[string]string{
+			"objectStore": store, "project": strings.Repeat("a", 64)}},
+		{name: "unknown parameter", parameters: map[string]string{"objectStore": store, "quota": "100Gi"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateParameters(test.parameters)
+			if test.ok && err != nil {
+				t.Fatalf("valid parameters rejected: %v", err)
+			}
+			if !test.ok && status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code = %v (%v), want %v", status.Code(err), err, codes.InvalidArgument)
+			}
+		})
+	}
+}
+
+func TestValidateExistingBucketParametersAllowsUnknownParameters(t *testing.T) {
+	parameters := map[string]string{
+		"objectStore": "team-a/store-a",
+		"quota":       "100Gi",
+	}
+	if err := validateExistingBucketParameters(parameters); err != nil {
+		t.Fatalf("existing-resource parameters rejected a forward-compatible parameter: %v", err)
+	}
+}
+
+func TestValidateExistingBucketParametersStillRequiresObjectStore(t *testing.T) {
+	for name, parameters := range map[string]map[string]string{
+		"missing": {"quota": "100Gi"},
+		"invalid": {"objectStore": "team_a/store-a", "quota": "100Gi"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if status.Code(validateExistingBucketParameters(parameters)) != codes.InvalidArgument {
+				t.Fatalf("parameters = %v, code = %v, want %v", parameters,
+					status.Code(validateExistingBucketParameters(parameters)), codes.InvalidArgument)
+			}
+		})
+	}
+}
+
 // TestFailMapsBackendErrors verifies that backend failures are translated to
 // stable COSI status codes while preserving errors that are already statuses.
 func TestFailMapsBackendErrors(t *testing.T) {
@@ -84,6 +146,8 @@ func TestFailMapsBackendErrors(t *testing.T) {
 		{name: "bucket taken", err: backend.ErrBucketTaken, code: codes.AlreadyExists},
 		{name: "not found", err: backend.ErrNotFound, code: codes.NotFound},
 		{name: "not empty", err: backend.ErrBucketNotEmpty, code: codes.FailedPrecondition},
+		{name: "object store rejected request", err: backend.ErrInvalidRequest, code: codes.Unavailable},
+		{name: "object store conflict", err: backend.ErrConflict, code: codes.Unavailable},
 		{name: "unknown", err: fmt.Errorf("unknown backend failure"), code: codes.Unavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
