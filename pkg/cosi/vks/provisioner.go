@@ -214,11 +214,37 @@ func s3BucketInfo(bucket *cosiv1alpha2.Bucket) (*cosi.BucketInfo, error) {
 	if name == "" {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket has no S3 information yet")
 	}
+	style, err := addressingStyle(info[string(cosiv1alpha2.BucketInfoVar_S3_AddressingStyle)])
+	if err != nil {
+		return nil, err
+	}
 	return &cosi.BucketInfo{
 		S3: &cosi.S3BucketInfo{
-			BucketName: name,
-			Endpoint:   info[string(cosiv1alpha2.BucketInfoVar_S3_Endpoint)],
-			Region:     info[string(cosiv1alpha2.BucketInfoVar_S3_Region)],
+			BucketName:      name,
+			Endpoint:        info[string(cosiv1alpha2.BucketInfoVar_S3_Endpoint)],
+			Region:          info[string(cosiv1alpha2.BucketInfoVar_S3_Region)],
+			AddressingStyle: style,
 		},
 	}, nil
+}
+
+// The values the Supervisor bucket info uses for the S3 addressing style.
+const (
+	addressingStylePath    = "path"
+	addressingStyleVirtual = "virtual"
+)
+
+// addressingStyle maps the style published on the Supervisor bucket to the RPC
+// message. The sidecar requires one, so a missing value is retried.
+func addressingStyle(value string) (*cosi.S3AddressingStyle, error) {
+	switch value {
+	case addressingStylePath:
+		return &cosi.S3AddressingStyle{Style: cosi.S3AddressingStyle_PATH}, nil
+	case addressingStyleVirtual:
+		return &cosi.S3AddressingStyle{Style: cosi.S3AddressingStyle_VIRTUAL}, nil
+	case "":
+		return nil, status.Error(codes.Unavailable, "the Supervisor bucket has no S3 addressing style yet")
+	default:
+		return nil, status.Errorf(codes.Internal, "the Supervisor bucket reports the unknown S3 addressing style %q", value)
+	}
 }
