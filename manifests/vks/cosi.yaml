@@ -25,6 +25,10 @@ rules:
   - apiGroups: ["objectstorage.k8s.io"]
     resources: ["buckets/finalizers", "bucketaccesses/finalizers"]
     verbs: ["update"]
+  # Driver: reads the guest BucketClaim that a Bucket refers to, to build the Supervisor claim.
+  - apiGroups: ["objectstorage.k8s.io"]
+    resources: ["bucketclaims"]
+    verbs: ["get"]
   # Sidecar: writes the BucketAccess Secret in the workload's namespace.
   - apiGroups: [""]
     resources: ["secrets"]
