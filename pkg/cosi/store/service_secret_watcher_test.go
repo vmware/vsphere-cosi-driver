@@ -18,6 +18,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -25,8 +26,10 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
@@ -84,6 +87,110 @@ func TestServiceSecretWatcherTracesServiceSecretsOnly(t *testing.T) {
 		t.Fatalf("Secret data was logged: %v", logs.All())
 	}
 
+}
+
+// TestServiceSecretWatcherWorksWithoutLogger checks that a nil logger falls back to a
+// no-op logger instead of failing when events arrive.
+func TestServiceSecretWatcherWorksWithoutLogger(t *testing.T) {
+	watcher := NewServiceSecretWatcher(fake.NewSimpleClientset(), cositypes.DefaultNamespace, nil)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "svc-cosi-team-a-store-a-0123456789ab", Namespace: cositypes.DefaultNamespace,
+	}}
+
+	watcher.add(secret)
+	watcher.update(secret, secret)
+	watcher.delete(secret)
+}
+
+// TestServiceSecretWatcherReportsStopBeforeSync checks that a watcher stopped before its
+// first list completes says so, and does not claim to have synced. The list is refused
+// so that the cache can never sync.
+func TestServiceSecretWatcherReportsStopBeforeSync(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("list refused")
+	})
+	watcher := NewServiceSecretWatcher(client, cositypes.DefaultNamespace, zap.New(core).Sugar())
+	ctx, cancel := context.WithCancel(context.Background())
+	watcher.Start(ctx)
+	cancel()
+
+	waitForLogMessage(t, logs, "service Secret watcher stopped before initial sync")
+	if n := logs.FilterMessage("service Secret watcher synced").Len(); n != 0 {
+		t.Fatalf("the watcher logged a sync that never happened: %v", logs.All())
+	}
+}
+
+// TestServiceSecretWatcherTracesDeletesOfServiceSecrets covers the delete events the
+// informer delivers. After a missed watch, the informer wraps the last known object in a
+// tombstone, either by value or by pointer.
+func TestServiceSecretWatcherTracesDeletesOfServiceSecrets(t *testing.T) {
+	service := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "svc-cosi-team-a-store-a-0123456789ab", Namespace: cositypes.DefaultNamespace,
+	}}
+	unrelated := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "unrelated", Namespace: cositypes.DefaultNamespace,
+	}}
+
+	tests := []struct {
+		name       string
+		obj        interface{}
+		wantTraced bool
+	}{
+		{name: "service Secret", obj: service, wantTraced: true},
+		{name: "tombstone of a service Secret", obj: cache.DeletedFinalStateUnknown{Key: "ns/svc", Obj: service}, wantTraced: true},
+		{name: "pointer tombstone of a service Secret", obj: &cache.DeletedFinalStateUnknown{Key: "ns/svc", Obj: service}, wantTraced: true},
+		{name: "tombstone of an unrelated Secret", obj: cache.DeletedFinalStateUnknown{Key: "ns/unrelated", Obj: unrelated}},
+		{name: "tombstone of another object", obj: cache.DeletedFinalStateUnknown{Key: "ns/cm", Obj: &corev1.ConfigMap{}}},
+		{name: "another object", obj: &corev1.ConfigMap{}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			watcher := NewServiceSecretWatcher(fake.NewSimpleClientset(), cositypes.DefaultNamespace, zap.New(core).Sugar())
+
+			watcher.delete(tc.obj)
+
+			traced := logs.FilterMessage("observed ObjectStore service Secret").Len()
+			if !tc.wantTraced {
+				if traced != 0 {
+					t.Fatalf("traced %d events, want none: %v", traced, logs.All())
+				}
+				return
+			}
+			if traced != 1 || logs.FilterField(zap.String("event", "deleted")).Len() != 1 {
+				t.Fatalf("traced %d events, want one deleted event: %v", traced, logs.All())
+			}
+		})
+	}
+}
+
+// TestServiceSecretWatcherIgnoresObjectsThatAreNotSecrets checks that add and update
+// events for other kinds of object are not traced.
+func TestServiceSecretWatcherIgnoresObjectsThatAreNotSecrets(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	watcher := NewServiceSecretWatcher(fake.NewSimpleClientset(), cositypes.DefaultNamespace, zap.New(core).Sugar())
+	configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "svc-cosi-team-a-store-a-0123456789ab", Namespace: cositypes.DefaultNamespace,
+	}}
+
+	watcher.add(configMap)
+	watcher.update(nil, configMap)
+
+	if logs.Len() != 0 {
+		t.Fatalf("traced non-Secret objects: %v", logs.All())
+	}
+}
+
+func waitForLogMessage(t *testing.T, logs *observer.ObservedLogs, message string) {
+	t.Helper()
+	if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, time.Second, true, func(context.Context) (bool, error) {
+		return logs.FilterMessage(message).Len() > 0, nil
+	}); err != nil {
+		t.Fatalf("waiting for log %q: %v; logs=%v", message, err, logs.All())
+	}
 }
 
 func waitForServiceSecretEvents(t *testing.T, logs *observer.ObservedLogs, want int) {
