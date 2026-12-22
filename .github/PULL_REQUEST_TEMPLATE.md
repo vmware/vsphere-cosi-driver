@@ -18,13 +18,12 @@
 
 ## Unit tests
 
-- [ ] Each new or changed code path has a test, including each error return
-- [ ] Cases that differ only in data are a table with named `t.Run` subtests
-- [ ] Tests check returned values, written objects and gRPC codes; errors are matched with `errors.Is` or `status.Code`, never by message text
-- [ ] No network and no fixed sleeps; waits are bounded polls that name what they wait for
-- [ ] Fakes are hand-written, live in the package's test files, and return the real system's errors
-- [ ] A bug fix includes a test that fails without the fix
-- [ ] Statement coverage of the changed packages did not drop (`go test -cover ./...`)
+- [ ] New code paths, including error returns, have tests
+- [ ] Data-driven cases use table tests with named `t.Run` subtests
+- [ ] Tests assert results and gRPC codes; errors use `errors.Is` or `status.Code`
+- [ ] No network or fixed sleeps; fakes are hand-written in the package's test files
+- [ ] Bug fixes include a test that fails without the fix
+- [ ] Changed packages keep their statement coverage (`go test -cover ./...`)
 
 ## Important notes
 
