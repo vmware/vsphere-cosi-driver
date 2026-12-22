@@ -103,7 +103,7 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 		p.log.Errorw("unable to create the Supervisor bucket claim", "claim", pvClaim.Name, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket claim")
 	}
-	info, err := p.bucketInfo(ctx, pvClaim.Name)
+	info, err := p.supervisorBucketInfo(ctx, pvClaim.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -114,11 +114,11 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 // DriverGetBucket returns the information of a bucket that already exists.
 func (p *Provisioner) DriverGetBucket(ctx context.Context,
 	req *cosi.DriverGetBucketRequest) (*cosi.DriverGetBucketResponse, error) {
-	name, err := p.supervisorName(req.GetBucketId())
+	claimName, err := p.supervisorClaimName(req.GetBucketId())
 	if err != nil {
 		return nil, err
 	}
-	info, err := p.bucketInfo(ctx, name)
+	info, err := p.supervisorBucketInfo(ctx, claimName)
 	if err != nil {
 		return nil, err
 	}
@@ -129,29 +129,29 @@ func (p *Provisioner) DriverGetBucket(ctx context.Context,
 // is success.
 func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 	req *cosi.DriverDeleteBucketRequest) (*cosi.DriverDeleteBucketResponse, error) {
-	name, err := p.supervisorName(req.GetBucketId())
+	claimName, err := p.supervisorClaimName(req.GetBucketId())
 	if err != nil {
 		return nil, err
 	}
-	if err := p.supervisor.DeleteBucketClaim(ctx, name); err != nil && !apierrors.IsNotFound(err) {
-		p.log.Errorw("unable to delete the Supervisor bucket claim", "claim", name, "error", err)
+	if err := p.supervisor.DeleteBucketClaim(ctx, claimName); err != nil && !apierrors.IsNotFound(err) {
+		p.log.Errorw("unable to delete the Supervisor bucket claim", "claim", claimName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket claim")
 	}
-	p.log.Infow("bucket is deleted", "claim", name)
+	p.log.Infow("bucket is deleted", "claim", claimName)
 	return &cosi.DriverDeleteBucketResponse{}, nil
 }
 
-// supervisorName returns the name of the Supervisor claim for a bucket ID.
-func (p *Provisioner) supervisorName(bucketID string) (string, error) {
+// supervisorClaimName returns the name of the Supervisor claim for a bucket ID.
+func (p *Provisioner) supervisorClaimName(bucketID string) (string, error) {
 	uid, err := claimUID(bucketID)
 	if err != nil {
 		return "", status.Error(codes.InvalidArgument, err.Error())
 	}
-	name, err := p.namer.name(uid)
+	claimName, err := p.namer.name(uid)
 	if err != nil {
 		return "", status.Error(codes.Internal, "unable to name the Supervisor bucket claim")
 	}
-	return name, nil
+	return claimName, nil
 }
 
 // guestClaim returns the guest claim that the guest Bucket bucketName belongs to.
@@ -182,9 +182,9 @@ func guestReadError(err error, what string) error {
 	return status.Error(codes.Unavailable, "unable to read the guest "+what)
 }
 
-// bucketInfo returns the S3 information of the bucket behind a Supervisor
-// claim, or Unavailable while the Supervisor has not made it ready.
-func (p *Provisioner) bucketInfo(ctx context.Context, claimName string) (*cosi.BucketInfo, error) {
+// supervisorBucketInfo returns the S3 information of the bucket behind a
+// Supervisor claim, or Unavailable while the Supervisor has not made it ready.
+func (p *Provisioner) supervisorBucketInfo(ctx context.Context, claimName string) (*cosi.BucketInfo, error) {
 	claim, err := p.supervisor.GetBucketClaim(ctx, claimName)
 	if apierrors.IsNotFound(err) {
 		return nil, status.Error(codes.NotFound, "the Supervisor bucket claim does not exist")
@@ -203,18 +203,18 @@ func (p *Provisioner) bucketInfo(ctx context.Context, claimName string) (*cosi.B
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket")
 	}
-	return s3BucketInfo(bucket)
+	return toRPCBucketInfo(bucket)
 }
 
-// s3BucketInfo maps the bucket information the Supervisor sidecar published
-// back to the RPC message.
-func s3BucketInfo(bucket *cosiv1alpha2.Bucket) (*cosi.BucketInfo, error) {
+// toRPCBucketInfo maps the bucket information the Supervisor sidecar published
+// to the RPC message.
+func toRPCBucketInfo(bucket *cosiv1alpha2.Bucket) (*cosi.BucketInfo, error) {
 	info := bucket.Status.BucketInfo
 	name := info[string(cosiv1alpha2.BucketInfoVar_S3_BucketName)]
 	if name == "" {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket has no S3 information yet")
 	}
-	style, err := addressingStyle(info[string(cosiv1alpha2.BucketInfoVar_S3_AddressingStyle)])
+	style, err := toRPCAddressingStyle(info[string(cosiv1alpha2.BucketInfoVar_S3_AddressingStyle)])
 	if err != nil {
 		return nil, err
 	}
@@ -234,9 +234,9 @@ const (
 	addressingStyleVirtual = "virtual"
 )
 
-// addressingStyle maps the style published on the Supervisor bucket to the RPC
-// message. The sidecar requires one, so a missing value is retried.
-func addressingStyle(value string) (*cosi.S3AddressingStyle, error) {
+// toRPCAddressingStyle maps the style published on the Supervisor bucket to the
+// RPC message. The sidecar requires one, so a missing value is retried.
+func toRPCAddressingStyle(value string) (*cosi.S3AddressingStyle, error) {
 	switch value {
 	case addressingStylePath:
 		return &cosi.S3AddressingStyle{Style: cosi.S3AddressingStyle_PATH}, nil

@@ -337,7 +337,7 @@ func TestS3BucketInfoAddressingStyle(t *testing.T) {
 				string(cosiv1alpha2.BucketInfoVar_S3_BucketName):      "real-bucket",
 				string(cosiv1alpha2.BucketInfoVar_S3_AddressingStyle): tc.style,
 			}
-			got, err := s3BucketInfo(supervisorBucket(info))
+			got, err := toRPCBucketInfo(supervisorBucket(info))
 			wantCode(t, err, tc.want)
 			if tc.want == codes.OK && got.GetS3().GetAddressingStyle().GetStyle() != tc.wantStyle {
 				t.Fatalf("addressing style = %v, want %v", got.GetS3().GetAddressingStyle().GetStyle(), tc.wantStyle)

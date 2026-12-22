@@ -123,7 +123,7 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 		return nil, status.Error(codes.OutOfRange, "access to more than one bucket in one account is not supported")
 	}
 	requested := req.GetBuckets()[0]
-	claimName, err := p.supervisorName(requested.GetBucketId())
+	claimName, err := p.supervisorClaimName(requested.GetBucketId())
 	if err != nil {
 		return nil, err
 	}
@@ -143,11 +143,11 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 		p.log.Errorw("unable to create the Supervisor bucket access", "access", pvAccess.Name, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket access")
 	}
-	creds, err := p.credentials(ctx, pvAccess)
+	creds, err := p.supervisorCredentials(ctx, pvAccess)
 	if err != nil {
 		return nil, err
 	}
-	info, err := p.bucketInfo(ctx, claimName)
+	info, err := p.supervisorBucketInfo(ctx, claimName)
 	if err != nil {
 		return nil, err
 	}
@@ -166,33 +166,34 @@ func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	name, err := p.namer.name(uid)
+	accessName, err := p.namer.name(uid)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to name the Supervisor bucket access")
 	}
-	if err := p.supervisor.DeleteBucketAccess(ctx, name); err != nil && !apierrors.IsNotFound(err) {
-		p.log.Errorw("unable to delete the Supervisor bucket access", "access", name, "error", err)
+	if err := p.supervisor.DeleteBucketAccess(ctx, accessName); err != nil && !apierrors.IsNotFound(err) {
+		p.log.Errorw("unable to delete the Supervisor bucket access", "access", accessName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket access")
 	}
-	p.log.Infow("bucket access is revoked", "access", name)
+	p.log.Infow("bucket access is revoked", "access", accessName)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil
 }
 
-// credentials returns the S3 credentials the Supervisor issued for access, or
-// Unavailable while it has not made them ready.
-func (p *Provisioner) credentials(ctx context.Context, access *cosiv1alpha2.BucketAccess) (*cosi.CredentialInfo, error) {
-	current, err := p.supervisor.GetBucketAccess(ctx, access.Name)
+// supervisorCredentials returns the S3 credentials the Supervisor issued for
+// pvAccess, or Unavailable while it has not made them ready.
+func (p *Provisioner) supervisorCredentials(ctx context.Context,
+	pvAccess *cosiv1alpha2.BucketAccess) (*cosi.CredentialInfo, error) {
+	supervisorAccess, err := p.supervisor.GetBucketAccess(ctx, pvAccess.Name)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
 	}
-	if current.Status.Error != nil {
-		p.log.Warnw("the Supervisor bucket access reports an error", "access", access.Name)
+	if supervisorAccess.Status.Error != nil {
+		p.log.Warnw("the Supervisor bucket access reports an error", "access", pvAccess.Name)
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access reports an error")
 	}
-	if current.Status.ReadyToUse == nil || !*current.Status.ReadyToUse {
+	if supervisorAccess.Status.ReadyToUse == nil || !*supervisorAccess.Status.ReadyToUse {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is not ready")
 	}
-	secret, err := p.supervisor.GetSecret(ctx, access.Spec.BucketClaims[0].AccessSecretName)
+	secret, err := p.supervisor.GetSecret(ctx, pvAccess.Spec.BucketClaims[0].AccessSecretName)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor access secret")
 	}
