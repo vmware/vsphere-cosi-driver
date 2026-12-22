@@ -2,9 +2,13 @@
 
 <!-- What the code does now, in one or two sentences. -->
 
+## Issue / Jira
+
+<!-- Fixes #<number> for a GitHub issue. Team members add the Jira key as a bare key, with no link. Write None if there is none. -->
+
 ## Why this PR
 
-<!-- The problem or request behind the change, and why it matters now. Add "Fixes #<issue>" if it closes an issue. -->
+<!-- The problem or request behind the change, and why it matters now. -->
 
 ## Testing
 
@@ -32,5 +36,5 @@
 ## Checklist
 
 - [ ] No secrets, credentials, or kubeconfig content in the diff
-- [ ] No internal links, hostnames, or ticket references
+- [ ] No internal links or hostnames. A bare Jira key is fine; a link is not.
 - [ ] Each commit is one logical change
