@@ -395,6 +395,69 @@ func TestClassifyIsOperationAware(t *testing.T) {
 			err:        &smithy.GenericAPIError{Code: "RequestTimeTooSkewed", Message: "request time too skewed", Fault: smithy.FaultClient},
 			wantStatus: codes.Unavailable,
 		},
+		{
+			name:         "bucket not empty is a sentinel",
+			op:           operationDeleteBucket,
+			err:          &smithy.GenericAPIError{Code: "BucketNotEmpty", Message: "bucket has objects", Fault: smithy.FaultClient},
+			wantSentinel: ErrBucketNotEmpty,
+		},
+		{
+			name:         "bucket name owned by another account",
+			op:           operationCreateBucket,
+			err:          &smithy.GenericAPIError{Code: "BucketAlreadyExists", Message: "name taken", Fault: smithy.FaultClient},
+			wantSentinel: ErrBucketTaken,
+		},
+		{
+			name:         "access denied by code",
+			op:           operationPutUserPolicy,
+			err:          &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied", Fault: smithy.FaultClient},
+			wantSentinel: ErrAccessDenied,
+		},
+		{
+			name:         "forbidden without a code",
+			op:           operationCreateBucket,
+			err:          responseError(http.StatusForbidden),
+			wantSentinel: ErrAccessDenied,
+		},
+		{
+			name:         "unknown key or bad signature",
+			op:           operationListAccessKeys,
+			err:          &smithy.GenericAPIError{Code: "InvalidAccessKeyId", Message: "unknown key", Fault: smithy.FaultClient},
+			wantSentinel: ErrBadCredentials,
+		},
+		{
+			name:         "too many buckets is a limit",
+			op:           operationCreateBucket,
+			err:          &smithy.GenericAPIError{Code: "TooManyBuckets", Message: "limit reached", Fault: smithy.FaultClient},
+			wantSentinel: ErrLimitExceeded,
+		},
+		{
+			name:         "no such entity is not found",
+			op:           operationDeleteAccessKey,
+			err:          &smithy.GenericAPIError{Code: "NoSuchEntity", Message: "no such key", Fault: smithy.FaultClient},
+			wantSentinel: ErrNotFound,
+		},
+		{
+			name: "unlisted 404 code is not found",
+			op:   operationDeleteBucket,
+			err: &smithyhttp.ResponseError{
+				Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusNotFound}},
+				Err:      &smithy.GenericAPIError{Code: "NoSuchUpload", Message: "upload gone", Fault: smithy.FaultClient},
+			},
+			wantSentinel: ErrNotFound,
+		},
+		{
+			name:          "unrecognized client error comes back unchanged",
+			op:            operationCreateBucket,
+			err:           responseError(http.StatusBadRequest),
+			wantSameError: true,
+		},
+		{
+			name:          "transport failure comes back unchanged",
+			op:            operationHeadBucket,
+			err:           errors.New("connection reset by peer"),
+			wantSameError: true,
+		},
 	}
 
 	for _, tc := range tests {
