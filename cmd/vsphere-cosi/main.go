@@ -40,25 +40,30 @@ import (
 )
 
 func main() {
-	options, err := parseDriverOptions(os.Args[1:])
+	os.Exit(runCommand(os.Args[1:]))
+}
+
+// runCommand is main without the process exit: it returns the exit status.
+func runCommand(args []string) int {
+	options, err := parseDriverOptions(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return
+			return 0
 		}
 		fmt.Fprintf(os.Stderr, "invalid command-line options: %v\n", err)
-		os.Exit(2)
+		return 2
 	}
 
 	log, err := newLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "unable to create logger: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	endpoint := os.Getenv(cositypes.EnvVarEndpoint)
 	if endpoint == "" {
 		log.Errorw("COSI endpoint cannot be empty", "environment_variable", cositypes.EnvVarEndpoint)
-		os.Exit(1)
+		return 1
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -67,13 +72,19 @@ func main() {
 	provisioner, err := newProvisioner(ctx, log, options)
 	if err != nil {
 		log.Errorw("unable to create the provisioner", "error", err)
-		os.Exit(1)
+		return 1
 	}
+	return serveDriver(ctx, log, provisioner, endpoint)
+}
 
+// serveDriver serves the COSI driver on endpoint until ctx is cancelled and
+// returns the exit status.
+func serveDriver(ctx context.Context, log *zap.SugaredLogger, provisioner cosi.ProvisionerServer, endpoint string) int {
 	if err := service.NewDriver(log, provisioner).Run(ctx, endpoint); err != nil {
 		log.Errorw("exiting on error", "error", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // newProvisioner wires the COSI backend to per-ObjectStore Secrets.

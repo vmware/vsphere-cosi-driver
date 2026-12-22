@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,37 @@ func TestListenCOSI(t *testing.T) {
 			t.Fatalf("listenCOSI over a stale socket: %v", err)
 		}
 		_ = listener.Close()
+	})
+
+	t.Run("reports a stale path it cannot remove", func(t *testing.T) {
+		endpoint, path := socketEndpoint(t)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatalf("unable to create a directory at the endpoint: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "occupied"), nil, 0o600); err != nil {
+			t.Fatalf("unable to populate the directory: %v", err)
+		}
+		listener, err := listenCOSI(endpoint)
+		if err == nil {
+			_ = listener.Close()
+			t.Fatal("listenCOSI replaced a non-empty directory")
+		}
+		if !strings.Contains(err.Error(), "unable to remove stale socket") {
+			t.Fatalf("listenCOSI error = %v, want a stale socket removal error", err)
+		}
+	})
+
+	t.Run("reports a listen failure", func(t *testing.T) {
+		_, path := socketEndpoint(t)
+		endpoint := "unix://" + filepath.Join(filepath.Dir(path), "missing", "cosi.sock")
+		listener, err := listenCOSI(endpoint)
+		if err == nil {
+			_ = listener.Close()
+			t.Fatal("listenCOSI succeeded in a directory that does not exist")
+		}
+		if !strings.Contains(err.Error(), "unable to listen on") {
+			t.Fatalf("listenCOSI error = %v, want a listen error", err)
+		}
 	})
 }
 
