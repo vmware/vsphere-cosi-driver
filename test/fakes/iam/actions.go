@@ -88,6 +88,7 @@ func (s *Server) createUser(p url.Values) (*createUserResult, *apiError) {
 		id:       newUserID(),
 		created:  s.clock(),
 		policies: map[string]string{},
+		tags:     map[string]string{},
 	}
 	s.users[name] = u
 	return &createUserResult{User: s.xmlUser(u)}, nil
@@ -102,10 +103,7 @@ func (s *Server) getUser(p url.Values) (*getUserResult, *apiError) {
 }
 
 func (s *Server) listUsers(p url.Values) (*listUsersResult, *apiError) {
-	prefix := p.Get("PathPrefix")
-	if prefix == "" {
-		prefix = "/"
-	}
+	prefix := pathPrefixParam(p)
 	var matching []*user
 	for _, u := range s.sortedUsers() {
 		if strings.HasPrefix(u.path, prefix) {
@@ -123,8 +121,8 @@ func (s *Server) listUsers(p url.Values) (*listUsersResult, *apiError) {
 	return res, nil
 }
 
-// deleteUser refuses while the user still has access keys or inline policies, as IAM
-// does. A caller must remove those first.
+// deleteUser refuses while the user still has access keys, inline policies, group
+// memberships or attached managed policies, as IAM does. A caller must remove those first.
 func (s *Server) deleteUser(p url.Values) *apiError {
 	u, aerr := s.findUser(p.Get("UserName"))
 	if aerr != nil {
@@ -135,6 +133,12 @@ func (s *Server) deleteUser(p url.Values) *apiError {
 	}
 	if len(u.policies) > 0 {
 		return errf("DeleteConflict", "Cannot delete entity, must delete policies first.")
+	}
+	if len(s.groupsOf(u.name)) > 0 {
+		return errf("DeleteConflict", "Cannot delete entity, must remove user from groups first.")
+	}
+	if len(s.attachedToUser(u.name)) > 0 {
+		return errf("DeleteConflict", "Cannot delete entity, must detach all policies first.")
 	}
 	delete(s.users, u.name)
 	return nil
@@ -152,7 +156,7 @@ func (s *Server) putUserPolicy(p url.Values) *apiError {
 		return aerr
 	}
 	doc := p.Get("PolicyDocument")
-	if aerr := s.validatePolicyDocument(doc); aerr != nil {
+	if aerr := validatePolicyDocument(doc, s.policyMaxBytes); aerr != nil {
 		return aerr
 	}
 	u.policies[policyName] = doc

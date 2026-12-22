@@ -20,23 +20,53 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
-// nameRE is the character set IAM allows in user and policy names.
+const (
+	maxGroupOrPolicyNameLength = 128 // user names are capped at 64, in validateUserName
+	maxTagKeyLength            = 128
+	maxTagValueLength          = 256
+)
+
+// nameRE is the character set IAM allows in user, group and policy names.
 var nameRE = regexp.MustCompile(`^[\w+=,.@-]+$`)
 
-func validateUserName(name string) *apiError {
-	if len(name) < 1 || len(name) > 64 || !nameRE.MatchString(name) {
+// validateName applies the IAM name rules: 1 to maxLen characters from the name set.
+// field is the request parameter named in the error.
+func validateName(field, name string, maxLen int) *apiError {
+	if len(name) < 1 || len(name) > maxLen || !nameRE.MatchString(name) {
 		return errf("ValidationError",
-			"Value '%s' at 'userName' failed to satisfy constraint: must be 1-64 characters from [\\w+=,.@-]", name)
+			"Value '%s' at '%s' failed to satisfy constraint: must be 1-%d characters from [\\w+=,.@-]",
+			name, field, maxLen)
 	}
 	return nil
 }
 
+func validateUserName(name string) *apiError {
+	return validateName("userName", name, 64)
+}
+
+func validateGroupName(name string) *apiError {
+	return validateName("groupName", name, maxGroupOrPolicyNameLength)
+}
+
 func validatePolicyName(name string) *apiError {
-	if len(name) < 1 || len(name) > 128 || !nameRE.MatchString(name) {
-		return errf("ValidationError",
-			"Value '%s' at 'policyName' failed to satisfy constraint: must be 1-128 characters from [\\w+=,.@-]", name)
+	return validateName("policyName", name, maxGroupOrPolicyNameLength)
+}
+
+// validateTagKey applies the tag key length limit. Lengths count characters.
+func validateTagKey(key string) *apiError {
+	if utf8.RuneCountInString(key) > maxTagKeyLength {
+		return errf("ValidationError", "Tag key must be at most %d characters.", maxTagKeyLength)
+	}
+	return nil
+}
+
+// validateTagValue applies the tag value length limit. Lengths count characters.
+func validateTagValue(value string) *apiError {
+	if utf8.RuneCountInString(value) > maxTagValueLength {
+		return errf("ValidationError", "Tag value must be at most %d characters.", maxTagValueLength)
 	}
 	return nil
 }
@@ -50,11 +80,12 @@ func validatePath(path string) *apiError {
 	return nil
 }
 
-// validatePolicyDocument applies the checks IAM makes to an inline user policy: the
-// size quota first, then JSON syntax and the presence of a Statement.
-func (s *Server) validatePolicyDocument(doc string) *apiError {
-	if len(doc) > s.policyMaxBytes {
-		return errf("LimitExceeded", "Cannot exceed quota for PolicySize: %d", s.policyMaxBytes)
+// validatePolicyDocument applies the checks IAM makes to a policy document, whether
+// inline or managed: the size quota first, then JSON syntax and the presence of a
+// Statement. maxBytes is the quota for the kind of policy being written.
+func validatePolicyDocument(doc string, maxBytes int) *apiError {
+	if len(doc) > maxBytes {
+		return errf("LimitExceeded", "Cannot exceed quota for PolicySize: %d", maxBytes)
 	}
 	var parsed map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(doc), &parsed); err != nil {

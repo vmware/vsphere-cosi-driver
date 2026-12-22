@@ -38,13 +38,14 @@ const (
 	hexAlphabet    = "0123456789abcdef"
 )
 
-// user is an IAM user. Policies are keyed by name.
+// user is an IAM user. Policies are keyed by name, and tags by tag key.
 type user struct {
 	name     string
 	path     string
 	id       string
 	created  time.Time
 	policies map[string]string
+	tags     map[string]string
 }
 
 // accessKey is an access key. seq orders keys by creation.
@@ -55,6 +56,34 @@ type accessKey struct {
 	status  string
 	created time.Time
 	seq     uint64
+}
+
+// managedPolicy is a customer managed policy with its one version, v1. The server keys
+// policies by ARN. Attachments live on the policy, in sets keyed by user name and by
+// group name, so DeletePolicy can check them in one place.
+type managedPolicy struct {
+	name        string
+	path        string
+	arn         string
+	id          string
+	description string
+	document    string
+	created     time.Time
+	users       map[string]bool
+	groups      map[string]bool
+	tags        map[string]string
+}
+
+// group is an IAM group. Members are keyed by user name, and inline policies by policy
+// name. Managed policies attached to a group are recorded on the policy.
+type group struct {
+	name     string
+	path     string
+	arn      string
+	id       string
+	created  time.Time
+	members  map[string]bool
+	policies map[string]string
 }
 
 // userXML is the User element shared by CreateUser, GetUser and ListUsers.
@@ -135,6 +164,105 @@ func (s *Server) findUserKey(userName, id string) (*accessKey, *apiError) {
 	return k, nil
 }
 
+// findGroup returns the named group, or the NoSuchEntity error IAM returns for one that
+// does not exist. The caller must hold s.mu.
+func (s *Server) findGroup(name string) (*group, *apiError) {
+	if aerr := validateGroupName(name); aerr != nil {
+		return nil, aerr
+	}
+	g, ok := s.groups[name]
+	if !ok {
+		return nil, errf("NoSuchEntity", "The group with name %s cannot be found.", name)
+	}
+	return g, nil
+}
+
+// findPolicy returns the managed policy with this ARN, or NoSuchEntity. The caller must
+// hold s.mu.
+func (s *Server) findPolicy(arn string) (*managedPolicy, *apiError) {
+	mp, ok := s.managed[arn]
+	if !ok {
+		return nil, errf("NoSuchEntity", "Policy %s was not found.", arn)
+	}
+	return mp, nil
+}
+
+// sortedGroups returns every group ordered by name. The caller must hold s.mu.
+func (s *Server) sortedGroups() []*group {
+	groups := make([]*group, 0, len(s.groups))
+	for _, g := range s.groups {
+		groups = append(groups, g)
+	}
+	sort.Slice(groups, func(i, j int) bool { return groups[i].name < groups[j].name })
+	return groups
+}
+
+// sortedManagedPolicies returns every managed policy ordered by name. The caller must
+// hold s.mu.
+func (s *Server) sortedManagedPolicies() []*managedPolicy {
+	policies := make([]*managedPolicy, 0, len(s.managed))
+	for _, mp := range s.managed {
+		policies = append(policies, mp)
+	}
+	sort.Slice(policies, func(i, j int) bool { return policies[i].name < policies[j].name })
+	return policies
+}
+
+// groupsOf returns the groups a user belongs to, ordered by name. The caller must hold
+// s.mu.
+func (s *Server) groupsOf(userName string) []*group {
+	var out []*group
+	for _, g := range s.sortedGroups() {
+		if g.members[userName] {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// attachedToUser returns the managed policies attached to a user, ordered by name. The
+// caller must hold s.mu.
+func (s *Server) attachedToUser(userName string) []*managedPolicy {
+	var out []*managedPolicy
+	for _, mp := range s.sortedManagedPolicies() {
+		if mp.users[userName] {
+			out = append(out, mp)
+		}
+	}
+	return out
+}
+
+// attachedToGroup returns the managed policies attached to a group, ordered by name. The
+// caller must hold s.mu.
+func (s *Server) attachedToGroup(groupName string) []*managedPolicy {
+	var out []*managedPolicy
+	for _, mp := range s.sortedManagedPolicies() {
+		if mp.groups[groupName] {
+			out = append(out, mp)
+		}
+	}
+	return out
+}
+
+// sortedKeys returns the keys of m in ascending order.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// pathPrefixParam returns the PathPrefix filter of a list request. IAM defaults it to
+// "/", which every path starts with.
+func pathPrefixParam(p url.Values) string {
+	if prefix := p.Get("PathPrefix"); prefix != "" {
+		return prefix
+	}
+	return "/"
+}
+
 func sortedPolicyNames(u *user) []string {
 	names := make([]string, 0, len(u.policies))
 	for name := range u.policies {
@@ -208,6 +336,8 @@ func randomString(alphabet string, n int) string {
 }
 
 func newUserID() string      { return "AIDA" + randomString(alphaNumUpper, 17) }
+func newGroupID() string     { return "AGPA" + randomString(alphaNumUpper, 17) }
+func newPolicyID() string    { return "ANPA" + randomString(alphaNumUpper, 17) }
 func newAccessKeyID() string { return "AKIA" + randomString(alphaNumUpper, 16) }
 func newSecret() string      { return randomString(secretAlphabet, 40) }
 

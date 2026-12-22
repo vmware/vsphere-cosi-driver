@@ -17,25 +17,31 @@ limitations under the License.
 // Package iamfake is an in-memory fake of the AWS IAM Query API for tests.
 //
 // It answers the IAM actions the vSphere COSI driver uses, and the rest of the user,
-// inline-policy and access-key surface, over HTTP. The AWS SDK clients the driver
-// builds talk to it unchanged, so tests exercise real request signing, XML decoding
-// and SDK error types instead of hand-written stubs.
+// group, managed-policy, tag and access-key surface, over HTTP. The AWS SDK clients the
+// driver builds talk to it unchanged, so tests exercise real request signing, XML
+// decoding and SDK error types instead of hand-written stubs.
 //
-// Modeled: users and paths; inline user policies, stored as submitted and returned
-// URL-encoded as IAM does; access keys with Active and Inactive status; pagination
-// with MaxItems and Marker; the IAM quotas for policy size and keys per user; the
-// rule that a user cannot be deleted while it still has keys or policies; error
-// codes with their HTTP status; injected faults; AWS Signature Version 4
-// authentication against one admin credential; and the clock-skew window.
+// Modeled: users, groups and paths; inline policies on users and on groups, stored as
+// submitted and returned URL-encoded as IAM does; customer managed policies, each with
+// one version (v1), attached to users and groups; tags on users and on managed
+// policies; access keys with Active and Inactive status; pagination with MaxItems and
+// Marker; the IAM quotas for policy size, attached policies per user or group, groups
+// per user, tags per user or policy, and access keys per user; the rules that a user,
+// group or managed policy cannot be deleted while something still depends on it; error
+// codes with their HTTP status; injected faults; AWS Signature Version 4 authentication
+// against one admin credential; and the clock-skew window.
 //
 // Not modeled: per-principal authorization (an authenticated admin may call any
-// action), managed policies, groups, roles, tags, MFA devices and signing
-// certificates.
+// action); policy versions, so there is no version API and every policy reports v1;
+// permissions boundaries; roles; instance profiles; MFA devices; signing certificates;
+// identity providers; group tags; and account settings. Tags sent with CreateUser or CreatePolicy are ignored, and so are the
+// Scope and OnlyAttached filters of ListPolicies. Use TagUser and TagPolicy to tag.
 package iamfake
 
 import (
 	"encoding/xml"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -49,11 +55,16 @@ import (
 )
 
 const (
-	apiNamespace          = "https://iam.amazonaws.com/doc/2010-05-08/"
-	defaultAccountID      = "000000000000"
-	defaultPolicyMaxBytes = 2048 // IAM quota for an inline policy on a user
-	defaultMaxKeysPerUser = 2    // IAM quota for access keys per user
-	maxRequestBytes       = 1 << 20
+	apiNamespace                 = "https://iam.amazonaws.com/doc/2010-05-08/"
+	defaultAccountID             = "000000000000"
+	defaultPolicyMaxBytes        = 2048 // IAM quota for an inline policy on a user
+	defaultGroupPolicyMaxBytes   = 5120 // IAM quota for an inline policy on a group
+	defaultManagedPolicyMaxBytes = 6144 // IAM quota for a customer managed policy
+	defaultMaxKeysPerUser        = 2    // IAM quota for access keys per user
+	defaultMaxAttachedPolicies   = 10   // IAM quota for managed policies attached to a user or a group
+	defaultMaxGroupsPerUser      = 10   // IAM quota for groups per user
+	defaultMaxTags               = 50   // IAM quota for tags on a user or a managed policy
+	maxRequestBytes              = 1 << 20
 )
 
 // Forever makes a Fault apply to every matching request.
@@ -108,40 +119,81 @@ func WithAccessKeysPerUser(n int) Option {
 	return func(s *Server) { s.maxKeysPerUser = n }
 }
 
+// WithGroupPolicySizeLimit sets the largest accepted inline group policy, in bytes.
+func WithGroupPolicySizeLimit(bytes int) Option {
+	return func(s *Server) { s.groupPolicyMaxBytes = bytes }
+}
+
+// WithManagedPolicySizeLimit sets the largest accepted customer managed policy, in bytes.
+func WithManagedPolicySizeLimit(bytes int) Option {
+	return func(s *Server) { s.managedPolicyMaxBytes = bytes }
+}
+
+// WithAttachedPoliciesPerEntity sets how many managed policies one user can have
+// attached, and separately how many one group can have attached.
+func WithAttachedPoliciesPerEntity(n int) Option {
+	return func(s *Server) { s.maxAttachedPolicies = n }
+}
+
+// WithGroupsPerUser sets how many groups one user can belong to.
+func WithGroupsPerUser(n int) Option {
+	return func(s *Server) { s.maxGroupsPerUser = n }
+}
+
+// WithTagsPerEntity sets how many tags one user can have, and separately how many one
+// managed policy can have.
+func WithTagsPerEntity(n int) Option {
+	return func(s *Server) { s.maxTags = n }
+}
+
 // Server is a running fake IAM endpoint. Its state lives in memory and is lost when
 // the test ends.
 type Server struct {
 	ts *httptest.Server
 
-	accountID      string
-	adminKeyID     string
-	adminSecret    string
-	clock          func() time.Time
-	policyMaxBytes int
-	maxKeysPerUser int
+	accountID             string
+	adminKeyID            string
+	adminSecret           string
+	clock                 func() time.Time
+	policyMaxBytes        int
+	groupPolicyMaxBytes   int
+	managedPolicyMaxBytes int
+	maxKeysPerUser        int
+	maxAttachedPolicies   int
+	maxGroupsPerUser      int
+	maxTags               int
 
 	// newKeyID makes access key IDs. Tests replace it to force collisions.
 	newKeyID func() string
 
-	mu     sync.Mutex
-	users  map[string]*user
-	keys   map[string]*accessKey
-	faults []*Fault
-	calls  []Call
-	seq    uint64
+	mu      sync.Mutex
+	users   map[string]*user
+	keys    map[string]*accessKey
+	groups  map[string]*group
+	managed map[string]*managedPolicy // keyed by ARN
+	faults  []*Fault
+	calls   []Call
+	seq     uint64
 }
 
 // New starts a fake IAM server for the duration of t.
 func New(t testing.TB, opts ...Option) *Server {
 	t.Helper()
 	s := &Server{
-		accountID:      defaultAccountID,
-		clock:          time.Now,
-		policyMaxBytes: defaultPolicyMaxBytes,
-		maxKeysPerUser: defaultMaxKeysPerUser,
-		newKeyID:       newAccessKeyID,
-		users:          map[string]*user{},
-		keys:           map[string]*accessKey{},
+		accountID:             defaultAccountID,
+		clock:                 time.Now,
+		policyMaxBytes:        defaultPolicyMaxBytes,
+		groupPolicyMaxBytes:   defaultGroupPolicyMaxBytes,
+		managedPolicyMaxBytes: defaultManagedPolicyMaxBytes,
+		maxKeysPerUser:        defaultMaxKeysPerUser,
+		maxAttachedPolicies:   defaultMaxAttachedPolicies,
+		maxGroupsPerUser:      defaultMaxGroupsPerUser,
+		maxTags:               defaultMaxTags,
+		newKeyID:              newAccessKeyID,
+		users:                 map[string]*user{},
+		keys:                  map[string]*accessKey{},
+		groups:                map[string]*group{},
+		managed:               map[string]*managedPolicy{},
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -255,6 +307,56 @@ func (s *Server) AccessKeyStatus(id string) (string, bool) {
 	return k.status, true
 }
 
+// ManagedPolicies returns the ARNs of all customer managed policies, sorted.
+func (s *Server) ManagedPolicies() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sortedKeys(s.managed)
+}
+
+// Groups returns the names of all groups, sorted.
+func (s *Server) Groups() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sortedKeys(s.groups)
+}
+
+// GroupMembers returns the names of a group's members, sorted. It returns nil when the
+// group does not exist.
+func (s *Server) GroupMembers(name string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok := s.groups[name]
+	if !ok {
+		return nil
+	}
+	return sortedKeys(g.members)
+}
+
+// UserTags returns a copy of a user's tags, keyed by tag key. It returns nil when the
+// user does not exist.
+func (s *Server) UserTags(name string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.users[name]
+	if !ok {
+		return nil
+	}
+	return maps.Clone(u.tags)
+}
+
+// PolicyTags returns a copy of a managed policy's tags, keyed by tag key. It returns nil
+// when no managed policy has this ARN.
+func (s *Server) PolicyTags(arn string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mp, ok := s.managed[arn]
+	if !ok {
+		return nil
+	}
+	return maps.Clone(mp.tags)
+}
+
 // ServeHTTP answers one IAM Query API request. Every request is checked in the same
 // order IAM uses: the signature, injected faults, then the action itself.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -347,6 +449,60 @@ func (s *Server) dispatch(action string, p url.Values) (any, *apiError) {
 		return nil, s.updateAccessKey(p)
 	case "DeleteAccessKey":
 		return nil, s.deleteAccessKey(p)
+	case "CreatePolicy":
+		return s.createPolicy(p)
+	case "GetPolicy":
+		return s.getPolicy(p)
+	case "DeletePolicy":
+		return nil, s.deletePolicy(p)
+	case "ListPolicies":
+		return s.listPolicies(p)
+	case "AttachUserPolicy":
+		return nil, s.attachUserPolicy(p)
+	case "DetachUserPolicy":
+		return nil, s.detachUserPolicy(p)
+	case "ListAttachedUserPolicies":
+		return s.listAttachedUserPolicies(p)
+	case "AttachGroupPolicy":
+		return nil, s.attachGroupPolicy(p)
+	case "DetachGroupPolicy":
+		return nil, s.detachGroupPolicy(p)
+	case "ListAttachedGroupPolicies":
+		return s.listAttachedGroupPolicies(p)
+	case "CreateGroup":
+		return s.createGroup(p)
+	case "GetGroup":
+		return s.getGroup(p)
+	case "ListGroups":
+		return s.listGroups(p)
+	case "DeleteGroup":
+		return nil, s.deleteGroup(p)
+	case "AddUserToGroup":
+		return nil, s.addUserToGroup(p)
+	case "RemoveUserFromGroup":
+		return nil, s.removeUserFromGroup(p)
+	case "ListGroupsForUser":
+		return s.listGroupsForUser(p)
+	case "PutGroupPolicy":
+		return nil, s.putGroupPolicy(p)
+	case "GetGroupPolicy":
+		return s.getGroupPolicy(p)
+	case "DeleteGroupPolicy":
+		return nil, s.deleteGroupPolicy(p)
+	case "ListGroupPolicies":
+		return s.listGroupPolicies(p)
+	case "TagUser":
+		return nil, s.tagUser(p)
+	case "UntagUser":
+		return nil, s.untagUser(p)
+	case "ListUserTags":
+		return s.listUserTags(p)
+	case "TagPolicy":
+		return nil, s.tagPolicy(p)
+	case "UntagPolicy":
+		return nil, s.untagPolicy(p)
+	case "ListPolicyTags":
+		return s.listPolicyTags(p)
 	default:
 		return nil, errf("InvalidAction", "Could not find operation %s for version NONE.", action)
 	}
