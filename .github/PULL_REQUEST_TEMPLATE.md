@@ -4,10 +4,6 @@
 
 Issue/JIRA: <!-- Fixes #<number> for a GitHub issue. Team members add the Jira key as a bare key, with no link. Write None if there is none. -->
 
-## Why this PR
-
-<!-- The problem or request behind the change, and why it matters now. -->
-
 ## Testing
 
 <!-- Commands you ran and their results. The license header check reads tracked files only, so git add new .go files first. -->
