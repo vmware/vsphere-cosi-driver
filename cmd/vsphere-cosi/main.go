@@ -87,8 +87,23 @@ func serveDriver(ctx context.Context, log *zap.SugaredLogger, provisioner cosi.P
 	return 0
 }
 
-// newProvisioner wires the COSI backend to per-ObjectStore Secrets.
+// inClusterConfig loads the pod's Kubernetes configuration. Tests replace it.
+var inClusterConfig = rest.InClusterConfig
+
+// newProvisioner wires the COSI backend to per-ObjectStore Secrets, using the
+// in-cluster Kubernetes configuration.
 func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverOptions) (cosi.ProvisionerServer, error) {
+	restConfig, err := inClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("unable to load the in-cluster config: %w", err)
+	}
+	return newProvisionerForConfig(ctx, log, options, restConfig)
+}
+
+// newProvisionerForConfig is newProvisioner with the Kubernetes configuration supplied
+// by the caller, so tests can point it at a fake API server.
+func newProvisionerForConfig(ctx context.Context, log *zap.SugaredLogger, options driverOptions,
+	restConfig *rest.Config) (cosi.ProvisionerServer, error) {
 	// Supervisor Services run in an AppPlatform-generated svc-cosi-* namespace.
 	// Use the Downward API namespace so the Secret informer and credential store
 	// stay within the namespace whose Role grants list/watch access. Keep the
@@ -98,10 +113,6 @@ func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverO
 		namespace = cositypes.DefaultNamespace
 	}
 
-	restConfig, err := rest.InClusterConfig()
-	if err != nil {
-		return nil, fmt.Errorf("unable to load the in-cluster config: %w", err)
-	}
 	configureKubernetesClient(restConfig, options)
 	client, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
