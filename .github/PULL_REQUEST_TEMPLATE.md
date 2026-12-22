@@ -2,9 +2,7 @@
 
 <!-- What the code does now, in one or two sentences. -->
 
-## Issue / Jira
-
-<!-- Fixes #<number> for a GitHub issue. Team members add the Jira key as a bare key, with no link. Write None if there is none. -->
+Issue/JIRA: <!-- Fixes #<number> for a GitHub issue. Team members add the Jira key as a bare key, with no link. Write None if there is none. -->
 
 ## Why this PR
 
