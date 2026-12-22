@@ -190,7 +190,7 @@ func (p *Provisioner) supervisorCredentials(ctx context.Context,
 		p.log.Warnw("the Supervisor bucket access reports an error", "access", pvAccess.Name)
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access reports an error")
 	}
-	if supervisorAccess.Status.ReadyToUse == nil || !*supervisorAccess.Status.ReadyToUse {
+	if !provisioned(supervisorAccess.Status.Conditions, supervisorAccess.Status.ReadyToUse) {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is not ready")
 	}
 	secret, err := p.supervisor.GetSecret(ctx, pvAccess.Spec.BucketClaims[0].AccessSecretName)

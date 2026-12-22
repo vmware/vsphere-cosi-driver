@@ -196,7 +196,7 @@ func (p *Provisioner) supervisorBucketInfo(ctx context.Context, claimName string
 		p.log.Warnw("the Supervisor bucket claim reports an error", "claim", claimName)
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim reports an error")
 	}
-	if claim.Status.ReadyToUse == nil || !*claim.Status.ReadyToUse || claim.Status.BoundBucketName == "" {
+	if !provisioned(claim.Status.Conditions, claim.Status.ReadyToUse) || claim.Status.BoundBucketName == "" {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim is not ready")
 	}
 	bucket, err := p.supervisor.GetBucket(ctx, claim.Status.BoundBucketName)

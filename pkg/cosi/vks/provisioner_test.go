@@ -76,6 +76,16 @@ func readyPVClaim() *cosiv1alpha2.BucketClaim {
 	}
 }
 
+// provisionedPVClaim is ready the way a Supervisor that reports conditions says so.
+func provisionedPVClaim() *cosiv1alpha2.BucketClaim {
+	claim := readyPVClaim()
+	claim.Status.ReadyToUse = nil
+	claim.Status.Conditions = []metav1.Condition{{
+		Type: cosiv1alpha2.ProvisionedConditionType, Status: metav1.ConditionTrue,
+	}}
+	return claim
+}
+
 func supervisorBucket(info map[string]string) *cosiv1alpha2.Bucket {
 	return &cosiv1alpha2.Bucket{
 		ObjectMeta: metav1.ObjectMeta{Name: testSupBucket},
@@ -287,6 +297,7 @@ func TestDriverGetBucket(t *testing.T) {
 		want       codes.Code
 	}{
 		{"ready", []client.Object{readyPVClaim(), supervisorBucket(s3Info)}, testBucketID, codes.OK},
+		{"ready by condition", []client.Object{provisionedPVClaim(), supervisorBucket(s3Info)}, testBucketID, codes.OK},
 		{"not ready", []client.Object{func() client.Object { c := readyPVClaim(); c.Status.ReadyToUse = ptr.To(false); return c }()}, testBucketID, codes.Unavailable},
 		{"unknown", nil, testBucketID, codes.NotFound},
 		{"bad ID", nil, "other", codes.InvalidArgument},
