@@ -54,6 +54,16 @@ func pvAccess(ready bool) *cosiv1alpha2.BucketAccess {
 	}
 }
 
+// provisionedPVAccess is ready the way a Supervisor that reports conditions says so.
+func provisionedPVAccess() *cosiv1alpha2.BucketAccess {
+	access := pvAccess(false)
+	access.Status.ReadyToUse = nil
+	access.Status.Conditions = []metav1.Condition{{
+		Type: cosiv1alpha2.ProvisionedConditionType, Status: metav1.ConditionTrue,
+	}}
+	return access
+}
+
 func accessSecret(data map[string]string) *corev1.Secret {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testPVAccessName, Namespace: testHostingNS}}
 	secret.Data = map[string][]byte{}
@@ -124,6 +134,12 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 			name:       "returns the credentials once the Supervisor access is ready",
 			guest:      []client.Object{guestAccess()},
 			supervisor: ready,
+			want:       codes.OK,
+		},
+		{
+			name:       "returns the credentials when the Supervisor access reports only the Provisioned condition",
+			guest:      []client.Object{guestAccess()},
+			supervisor: []client.Object{provisionedPVAccess(), accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)},
 			want:       codes.OK,
 		},
 		{

@@ -40,7 +40,6 @@ type SupervisorClient interface {
 	GetBucketClaim(ctx context.Context, name string) (*cosiv1alpha2.BucketClaim, error)
 	CreateBucketClaim(ctx context.Context, claim *cosiv1alpha2.BucketClaim) error
 	DeleteBucketClaim(ctx context.Context, name string) error
-	// GetBucket reads a Supervisor Bucket, which is cluster-scoped.
 	GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error)
 	GetBucketAccess(ctx context.Context, name string) (*cosiv1alpha2.BucketAccess, error)
 	CreateBucketAccess(ctx context.Context, access *cosiv1alpha2.BucketAccess) error
@@ -52,8 +51,6 @@ type SupervisorClient interface {
 type GuestClient interface {
 	GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error)
 	GetBucketClaim(ctx context.Context, namespace, name string) (*cosiv1alpha2.BucketClaim, error)
-	// FindBucketAccess returns the BucketAccess with the given UID. The access
-	// RPCs carry the UID but not the namespace or name.
 	FindBucketAccess(ctx context.Context, uid types.UID) (*cosiv1alpha2.BucketAccess, error)
 }
 
@@ -119,6 +116,8 @@ func (s ctrlSupervisor) DeleteBucketClaim(ctx context.Context, name string) erro
 	})
 }
 
+// GetBucket reads a Supervisor Bucket, which is cluster-scoped. The S3
+// information is published on the Bucket status and not on the claim.
 func (s ctrlSupervisor) GetBucket(ctx context.Context, name string) (*cosiv1alpha2.Bucket, error) {
 	bucket := &cosiv1alpha2.Bucket{}
 	if err := s.c.Get(ctx, client.ObjectKey{Name: name}, bucket); err != nil {
@@ -176,6 +175,9 @@ func (g ctrlGuest) GetBucketClaim(ctx context.Context, namespace, name string) (
 	return claim, nil
 }
 
+// FindBucketAccess lists the BucketAccesses of the cluster and returns the one
+// with the given UID, because the access RPCs carry the UID but not the
+// namespace or name.
 func (g ctrlGuest) FindBucketAccess(ctx context.Context, uid types.UID) (*cosiv1alpha2.BucketAccess, error) {
 	list := &cosiv1alpha2.BucketAccessList{}
 	if err := g.c.List(ctx, list); err != nil {
