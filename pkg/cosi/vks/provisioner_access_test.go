@@ -49,9 +49,27 @@ func guestAccess() *cosiv1alpha2.BucketAccess {
 	}
 }
 
+// grantedAccessSpec is the Supervisor access spec that granting grantRequest
+// for guestAccess creates.
+func grantedAccessSpec() cosiv1alpha2.BucketAccessSpec {
+	return cosiv1alpha2.BucketAccessSpec{
+		BucketClaims: []cosiv1alpha2.BucketClaimAccess{{
+			BucketClaimName: testPVClaimName,
+			AccessModes: cosiv1alpha2.BucketAccessModes{
+				ObjectData:     cosiv1alpha2.BucketAccessModeReadOnly,
+				ObjectMetadata: cosiv1alpha2.BucketAccessModeReadWrite,
+			},
+			AccessSecretName: testPVAccessName,
+		}},
+		BucketAccessClassName: "access-class",
+		Protocol:              cosiv1alpha2.ObjectProtocolS3,
+	}
+}
+
 func pvAccess(ready bool) *cosiv1alpha2.BucketAccess {
 	return &cosiv1alpha2.BucketAccess{
 		ObjectMeta: metav1.ObjectMeta{Name: testPVAccessName, Namespace: testHostingNS},
+		Spec:       grantedAccessSpec(),
 		Status:     cosiv1alpha2.BucketAccessStatus{ReadyToUse: ptr.To(ready)},
 	}
 }
@@ -292,6 +310,38 @@ func TestDriverRevokeBucketAccess(t *testing.T) {
 	}
 	_, err = f.p.DriverRevokeBucketAccess(ctx, &cosi.DriverRevokeBucketAccessRequest{AccountId: "other"})
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+func TestDriverGrantBucketAccessRejectsAnAccessMadeForAnotherGrant(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*cosiv1alpha2.BucketAccessSpec)
+	}{
+		{"another claim", func(s *cosiv1alpha2.BucketAccessSpec) { s.BucketClaims[0].BucketClaimName = "other-claim" }},
+		{"other modes", func(s *cosiv1alpha2.BucketAccessSpec) {
+			s.BucketClaims[0].AccessModes.ObjectData = cosiv1alpha2.BucketAccessModeReadWrite
+		}},
+		{"another class", func(s *cosiv1alpha2.BucketAccessSpec) { s.BucketAccessClassName = "other-class" }},
+		{"another protocol", func(s *cosiv1alpha2.BucketAccessSpec) { s.Protocol = cosiv1alpha2.ObjectProtocolAzure }},
+		{"two claims", func(s *cosiv1alpha2.BucketAccessSpec) {
+			s.BucketClaims = append(s.BucketClaims, s.BucketClaims[0])
+		}},
+		{"no claims", func(s *cosiv1alpha2.BucketAccessSpec) { s.BucketClaims = nil }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := pvAccess(true)
+			tc.change(&existing.Spec)
+			f := newFixture(t, []client.Object{guestAccess()},
+				[]client.Object{existing, accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)})
+
+			resp, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
+			wantCode(t, err, codes.AlreadyExists)
+			if resp != nil {
+				t.Fatalf("the credentials of another grant were returned: %v", resp)
+			}
+		})
+	}
 }
 
 func TestDriverGrantBucketAccessShowsTheSupervisorError(t *testing.T) {

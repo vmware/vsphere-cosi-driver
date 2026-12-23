@@ -19,6 +19,7 @@ package vks
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"go.uber.org/zap"
@@ -100,9 +101,14 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket claim")
 	}
-	if err := p.supervisor.CreateBucketClaim(ctx, pvClaim); err != nil && !apierrors.IsAlreadyExists(err) {
-		p.log.Errorw("unable to create the Supervisor bucket claim", "claim", pvClaim.Name, "error", err)
-		return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket claim")
+	if err := p.supervisor.CreateBucketClaim(ctx, pvClaim); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			p.log.Errorw("unable to create the Supervisor bucket claim", "claim", pvClaim.Name, "error", err)
+			return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket claim")
+		}
+		if err := p.checkExistingClaim(ctx, pvClaim); err != nil {
+			return nil, err
+		}
 	}
 	info, err := p.supervisorBucketInfo(ctx, pvClaim.Name)
 	if err != nil {
@@ -110,6 +116,23 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 	}
 	p.log.Infow("bucket is ready", "claim", pvClaim.Name)
 	return &cosi.DriverCreateBucketResponse{BucketInfo: info}, nil
+}
+
+// checkExistingClaim returns nil if the Supervisor claim that already has the
+// name of want was made for the same class and protocols, and AlreadyExists if
+// it was made for something else.
+func (p *Provisioner) checkExistingClaim(ctx context.Context, want *cosiv1alpha2.BucketClaim) error {
+	have, err := p.supervisor.GetBucketClaim(ctx, want.Name)
+	if apierrors.IsNotFound(err) {
+		return status.Error(codes.Unavailable, "the Supervisor bucket claim was deleted")
+	}
+	if err != nil {
+		return status.Error(codes.Unavailable, "unable to read the Supervisor bucket claim")
+	}
+	if have.Spec.BucketClassName != want.Spec.BucketClassName || !slices.Equal(have.Spec.Protocols, want.Spec.Protocols) {
+		return status.Error(codes.AlreadyExists, "the Supervisor bucket claim exists with a different class or protocols")
+	}
+	return nil
 }
 
 // DriverGetBucket returns the information of a bucket that already exists.

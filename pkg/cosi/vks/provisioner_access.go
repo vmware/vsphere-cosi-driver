@@ -139,9 +139,14 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket access")
 	}
-	if err := p.supervisor.CreateBucketAccess(ctx, pvAccess); err != nil && !apierrors.IsAlreadyExists(err) {
-		p.log.Errorw("unable to create the Supervisor bucket access", "access", pvAccess.Name, "error", err)
-		return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket access")
+	if err := p.supervisor.CreateBucketAccess(ctx, pvAccess); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			p.log.Errorw("unable to create the Supervisor bucket access", "access", pvAccess.Name, "error", err)
+			return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket access")
+		}
+		if err := p.checkExistingAccess(ctx, pvAccess); err != nil {
+			return nil, err
+		}
 	}
 	creds, err := p.supervisorCredentials(ctx, pvAccess)
 	if err != nil {
@@ -156,6 +161,34 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 		Buckets:     []*cosi.DriverGrantBucketAccessResponse_AccessGrantedBucket{{BucketId: requested.GetBucketId(), BucketInfo: info}},
 		Credentials: creds,
 	}, nil
+}
+
+// checkExistingAccess returns nil if the Supervisor access that already has the
+// name of want was made for the same claim, modes, class and protocol, and
+// AlreadyExists if it was made for something else, so that the credentials of
+// another grant are never returned.
+func (p *Provisioner) checkExistingAccess(ctx context.Context, want *cosiv1alpha2.BucketAccess) error {
+	have, err := p.supervisor.GetBucketAccess(ctx, want.Name)
+	if apierrors.IsNotFound(err) {
+		return status.Error(codes.Unavailable, "the Supervisor bucket access was deleted")
+	}
+	if err != nil {
+		return status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
+	}
+	if !sameAccessRequest(have.Spec, want.Spec) {
+		return status.Error(codes.AlreadyExists, "the Supervisor bucket access exists with a different claim, modes, class or protocol")
+	}
+	return nil
+}
+
+// sameAccessRequest reports whether two Supervisor access specs ask for the
+// same grant. want holds exactly one claim, as pvBucketAccess builds it.
+func sameAccessRequest(have, want cosiv1alpha2.BucketAccessSpec) bool {
+	return have.BucketAccessClassName == want.BucketAccessClassName &&
+		have.Protocol == want.Protocol &&
+		len(have.BucketClaims) == 1 &&
+		have.BucketClaims[0].BucketClaimName == want.BucketClaims[0].BucketClaimName &&
+		have.BucketClaims[0].AccessModes == want.BucketClaims[0].AccessModes
 }
 
 // DriverRevokeBucketAccess deletes the Supervisor BucketAccess. It returns
