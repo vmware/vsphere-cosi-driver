@@ -196,8 +196,7 @@ func (p *Provisioner) supervisorCredentials(ctx context.Context,
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
 	}
 	if supervisorAccess.Status.Error != nil {
-		p.log.Warnw("the Supervisor bucket access reports an error", "access", pvAccess.Name)
-		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access reports an error")
+		return nil, p.supervisorError("bucket access", pvAccess.Name, supervisorAccess.Status.Error)
 	}
 	if !provisioned(supervisorAccess.Status.Conditions, supervisorAccess.Status.ReadyToUse) {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is not ready")

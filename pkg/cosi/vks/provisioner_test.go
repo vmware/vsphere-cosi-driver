@@ -18,6 +18,7 @@ package vks
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"go.uber.org/zap"
@@ -328,6 +329,44 @@ func TestDriverDeleteBucket(t *testing.T) {
 	}
 	_, err = f.p.DriverDeleteBucket(ctx, &cosi.DriverDeleteBucketRequest{BucketId: "other"})
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+func TestSupervisorError(t *testing.T) {
+	long := strings.Repeat("é", maxSupervisorMessage+10)
+	tests := []struct {
+		name    string
+		message *string
+		want    string
+	}{
+		{"passes the message on", ptr.To("no access policy for the object store"),
+			"the Supervisor bucket claim reports an error: no access policy for the object store"},
+		{"has no message", nil, "the Supervisor bucket claim reports an error"},
+		{"has an empty message", ptr.To(""), "the Supervisor bucket claim reports an error"},
+		{"cuts a long message at a character", ptr.To(long),
+			"the Supervisor bucket claim reports an error: " + strings.Repeat("é", maxSupervisorMessage) + "..."},
+	}
+	f := newFixture(t, nil, nil)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := f.p.supervisorError("bucket claim", testPVClaimName, &cosiv1alpha2.TimestampedError{Message: tc.message})
+			wantCode(t, err, codes.Unavailable)
+			if got := status.Convert(err).Message(); got != tc.want {
+				t.Fatalf("message = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDriverGetBucketShowsTheSupervisorError(t *testing.T) {
+	failed := readyPVClaim()
+	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("no access policy for the object store")}
+	f := newFixture(t, nil, []client.Object{failed, supervisorBucket(s3Info)})
+
+	_, err := f.p.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{BucketId: testBucketID})
+	wantCode(t, err, codes.Unavailable)
+	if got := status.Convert(err).Message(); !strings.Contains(got, "no access policy for the object store") {
+		t.Fatalf("message %q does not carry the Supervisor error", got)
+	}
 }
 
 func TestDriverDeleteBucketWaitsForTheClaimToBeGone(t *testing.T) {

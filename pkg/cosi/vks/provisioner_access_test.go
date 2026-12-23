@@ -18,9 +18,11 @@ package vks
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -290,6 +292,19 @@ func TestDriverRevokeBucketAccess(t *testing.T) {
 	}
 	_, err = f.p.DriverRevokeBucketAccess(ctx, &cosi.DriverRevokeBucketAccessRequest{AccountId: "other"})
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+func TestDriverGrantBucketAccessShowsTheSupervisorError(t *testing.T) {
+	failed := pvAccess(true)
+	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("no access policy for the object store")}
+	f := newFixture(t, []client.Object{guestAccess()},
+		[]client.Object{failed, accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)})
+
+	_, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
+	wantCode(t, err, codes.Unavailable)
+	if got := status.Convert(err).Message(); !strings.Contains(got, "no access policy for the object store") {
+		t.Fatalf("message %q does not carry the Supervisor error", got)
+	}
 }
 
 func TestDriverRevokeBucketAccessWaitsForTheAccessToBeGone(t *testing.T) {

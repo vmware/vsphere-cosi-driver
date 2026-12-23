@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
@@ -201,8 +202,7 @@ func (p *Provisioner) supervisorBucketInfo(ctx context.Context, claimName string
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket claim")
 	}
 	if claim.Status.Error != nil {
-		p.log.Warnw("the Supervisor bucket claim reports an error", "claim", claimName)
-		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim reports an error")
+		return nil, p.supervisorError("bucket claim", claimName, claim.Status.Error)
 	}
 	if !provisioned(claim.Status.Conditions, claim.Status.ReadyToUse) || claim.Status.BoundBucketName == "" {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim is not ready")
@@ -212,6 +212,27 @@ func (p *Provisioner) supervisorBucketInfo(ctx context.Context, claimName string
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket")
 	}
 	return toRPCBucketInfo(bucket)
+}
+
+// maxSupervisorMessage is the most characters of a Supervisor error message
+// that are passed on.
+const maxSupervisorMessage = 512
+
+// supervisorError returns the error for a Supervisor object, named name, whose
+// status reports failure. Its message goes to the guest object so that the
+// cause is visible there. The code stays Unavailable because the Supervisor
+// controller clears the error when the object recovers, so the sidecar must
+// keep retrying.
+func (p *Provisioner) supervisorError(kind, name string, failure *cosiv1alpha2.TimestampedError) error {
+	message := ptr.Deref(failure.Message, "")
+	if runes := []rune(message); len(runes) > maxSupervisorMessage {
+		message = string(runes[:maxSupervisorMessage]) + "..."
+	}
+	p.log.Warnw("the Supervisor "+kind+" reports an error", "name", name, "message", message)
+	if message == "" {
+		return status.Error(codes.Unavailable, "the Supervisor "+kind+" reports an error")
+	}
+	return status.Error(codes.Unavailable, "the Supervisor "+kind+" reports an error: "+message)
 }
 
 // toRPCBucketInfo maps the bucket information the Supervisor sidecar published
