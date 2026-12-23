@@ -47,8 +47,8 @@ func guestClaim() *cosiv1alpha2.BucketClaim {
 	}
 }
 
-// TestPVBucketClaim runs pvBucketClaim over spec, metadata and error cases.
-func TestPVBucketClaim(t *testing.T) {
+// TestSupervisorBucketClaim runs supervisorBucketClaim over spec, metadata and error cases.
+func TestSupervisorBucketClaim(t *testing.T) {
 	tests := []struct {
 		name       string
 		guest      func() *cosiv1alpha2.BucketClaim
@@ -106,7 +106,7 @@ func TestPVBucketClaim(t *testing.T) {
 			guest := tt.guest()
 			guestBefore := guest.DeepCopy()
 
-			got, err := n.pvBucketClaim(guest)
+			got, err := n.supervisorBucketClaim(guest)
 
 			if tt.wantErr != nil || tt.wantErrSub != "" {
 				if err == nil {
@@ -124,7 +124,7 @@ func TestPVBucketClaim(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("pvBucketClaim: %v", err)
+				t.Fatalf("supervisorBucketClaim: %v", err)
 			}
 			wantMeta, err := n.objectMeta(guest)
 			if err != nil {

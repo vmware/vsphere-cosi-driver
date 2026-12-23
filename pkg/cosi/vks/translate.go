@@ -26,9 +26,9 @@ import (
 // errExistingBucketName reports a guest claim that sets spec.existingBucketName.
 var errExistingBucketName = errors.New("spec.existingBucketName is not supported on this cluster")
 
-// pvBucketClaim returns the Supervisor copy of a guest BucketClaim, or
+// supervisorBucketClaim returns the Supervisor copy of a guest BucketClaim, or
 // errExistingBucketName if the guest sets spec.existingBucketName.
-func (n pvNamer) pvBucketClaim(guest *cosiv1alpha2.BucketClaim) (*cosiv1alpha2.BucketClaim, error) {
+func (n supervisorNamer) supervisorBucketClaim(guest *cosiv1alpha2.BucketClaim) (*cosiv1alpha2.BucketClaim, error) {
 	if guest.Spec.ExistingBucketName != "" {
 		return nil, errExistingBucketName
 	}
