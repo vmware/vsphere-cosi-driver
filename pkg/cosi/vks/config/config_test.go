@@ -138,9 +138,10 @@ func TestLoad(t *testing.T) {
 				}
 			}
 			conf := tt.conf
-			if conf == "" {
+			switch conf {
+			case "":
 				conf = goodConf
-			} else if conf == "<empty>" {
+			case "<empty>":
 				conf = ""
 			}
 			confPath := filepath.Join(t.TempDir(), "pvcosi.conf")
