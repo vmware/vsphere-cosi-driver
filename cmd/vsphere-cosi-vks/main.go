@@ -82,12 +82,6 @@ func runCommand(args []string) int {
 		return 1
 	}
 
-	provisioner, err := newProvisioner(opts, log)
-	if err != nil {
-		log.Errorw("unable to set up the provisioner", "error", err)
-		os.Exit(1)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -102,12 +96,21 @@ func runCommand(args []string) int {
 		_ = healthListener.Close()
 		return 1
 	}
-	return serveDriver(ctx, log, endpoint, healthListener, cosiListener)
+
+	provisioner, err := newProvisioner(opts, log)
+	if err != nil {
+		log.Errorw("unable to set up the provisioner", "error", err)
+		_ = healthListener.Close()
+		_ = cosiListener.Close()
+		return 1
+	}
+	return serveDriver(ctx, log, endpoint, healthListener, cosiListener, provisioner)
 }
 
 // serveDriver runs the driver on the listeners until ctx is cancelled or one of
 // the servers fails, and returns the exit status.
-func serveDriver(ctx context.Context, log *zap.SugaredLogger, endpoint string, healthListener, cosiListener net.Listener) int {
+func serveDriver(ctx context.Context, log *zap.SugaredLogger, endpoint string, healthListener, cosiListener net.Listener,
+	provisioner cosi.ProvisionerServer) int {
 	var health probes
 	health.ready.Store(true)
 
