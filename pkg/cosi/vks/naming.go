@@ -31,8 +31,9 @@ import (
 )
 
 const (
-	// The cluster-uid label key scopes pvCOSI's Supervisor cache. Change it only by expand-contract: a
-	// direct rename hides existing copies from pvCOSI after an upgrade.
+	// The labels and the annotation record which guest cluster, namespace and object a Supervisor copy
+	// belongs to, for the Supervisor administrator; the driver finds copies by name. Change the cluster-uid
+	// key only by expand-contract: a direct rename leaves existing copies under the old key.
 	labelClusterUID     = "cosi.vsphere.vmware.com/cluster-uid"
 	labelGuestNamespace = "cosi.vsphere.vmware.com/guest-namespace"
 	annotationGuestName = "cosi.vsphere.vmware.com/guest-name"
