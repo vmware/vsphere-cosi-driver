@@ -33,7 +33,10 @@ import (
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
 const (
@@ -48,6 +51,8 @@ const (
 
 type options struct {
 	healthProbeBindAddress string
+	providerCredsDir       string
+	configPath             string
 }
 
 func main() {
@@ -77,6 +82,12 @@ func runCommand(args []string) int {
 		return 1
 	}
 
+	provisioner, err := newProvisioner(opts, log)
+	if err != nil {
+		log.Errorw("unable to set up the provisioner", "error", err)
+		os.Exit(1)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -98,27 +109,45 @@ func runCommand(args []string) int {
 // the servers fails, and returns the exit status.
 func serveDriver(ctx context.Context, log *zap.SugaredLogger, endpoint string, healthListener, cosiListener net.Listener) int {
 	var health probes
-	// The driver's own setup goes here, before the driver reports ready.
 	health.ready.Store(true)
 
 	log.Infow("starting the VKS COSI driver", "name", cositypes.Name, "endpoint", endpoint,
 		"health_probe_address", healthListener.Addr().String())
-	if err := run(ctx, healthListener, cosiListener, &health); err != nil {
+	if err := run(ctx, healthListener, cosiListener, &health, provisioner); err != nil {
 		log.Errorw("exiting on error", "error", err)
 		return 1
 	}
 	return 0
 }
 
+// newProvisioner builds the Provisioner from the credentials and configuration
+// VKS mounts into the pod and from the pod's own service account.
+func newProvisioner(opts options, log *zap.SugaredLogger) (*vks.Provisioner, error) {
+	cfg, err := config.Load(opts.providerCredsDir, opts.configPath)
+	if err != nil {
+		return nil, fmt.Errorf("unable to load the Supervisor configuration: %w", err)
+	}
+	supervisor, err := vks.NewSupervisorClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	guest, err := vks.NewInClusterGuestClient()
+	if err != nil {
+		return nil, err
+	}
+	return vks.NewProvisioner(guest, supervisor, cfg.Cluster, log)
+}
+
 // run serves the health endpoints and the COSI services until ctx is cancelled
 // or either server fails, and stops both before it returns.
-func run(ctx context.Context, healthListener, cosiListener net.Listener, health *probes) error {
+func run(ctx context.Context, healthListener, cosiListener net.Listener, health *probes,
+	provisioner cosi.ProvisionerServer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	results := make(chan error, 2)
 	go func() { results <- serve(ctx, healthListener, health.handler()) }()
-	go func() { results <- serveCOSI(ctx, cosiListener) }()
+	go func() { results <- serveCOSI(ctx, cosiListener, provisioner) }()
 
 	first := <-results
 	cancel()
@@ -175,12 +204,20 @@ func serve(ctx context.Context, listener net.Listener, handler http.Handler) err
 }
 
 func parseOptions(args []string) (options, error) {
-	opts := options{healthProbeBindAddress: defaultHealthProbeBindAddress}
+	opts := options{
+		healthProbeBindAddress: defaultHealthProbeBindAddress,
+		providerCredsDir:       config.DefaultProviderCredsDir,
+		configPath:             config.DefaultConfigPath,
+	}
 
 	flags := flag.NewFlagSet("vsphere-cosi-vks", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.StringVar(&opts.healthProbeBindAddress, "health-probe-bind-address", opts.healthProbeBindAddress,
 		"address the liveness and readiness endpoints listen on")
+	flags.StringVar(&opts.providerCredsDir, "provider-credentials-dir", opts.providerCredsDir,
+		"directory with the token, ca.crt and namespace files for the Supervisor")
+	flags.StringVar(&opts.configPath, "config-path", opts.configPath,
+		"path of the file that holds the Supervisor endpoint and the cluster UID")
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -189,6 +226,12 @@ func parseOptions(args []string) (options, error) {
 	}
 	if opts.healthProbeBindAddress == "" {
 		return options{}, errors.New("--health-probe-bind-address must not be empty")
+	}
+	if opts.providerCredsDir == "" {
+		return options{}, errors.New("--provider-credentials-dir must not be empty")
+	}
+	if opts.configPath == "" {
+		return options{}, errors.New("--config-path must not be empty")
 	}
 	return opts, nil
 }

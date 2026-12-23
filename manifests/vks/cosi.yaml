@@ -25,6 +25,10 @@ rules:
   - apiGroups: ["objectstorage.k8s.io"]
     resources: ["buckets/finalizers", "bucketaccesses/finalizers"]
     verbs: ["update"]
+  # Driver: reads the claim that a Bucket belongs to.
+  - apiGroups: ["objectstorage.k8s.io"]
+    resources: ["bucketclaims"]
+    verbs: ["get"]
   # Sidecar: writes the BucketAccess Secret in the workload's namespace.
   - apiGroups: [""]
     resources: ["secrets"]
@@ -151,6 +155,20 @@ spec:
           volumeMounts:
             - mountPath: /var/lib/cosi
               name: socket-dir
+            - mountPath: /etc/cloud/pvcosi-provider
+              name: pvcosi-provider
+              readOnly: true
+            - mountPath: /etc/cloud/pvcosi-config
+              name: pvcosi-config
+              readOnly: true
       volumes:
         - name: socket-dir
           emptyDir: {}
+        # The Supervisor service account token, CA and namespace for this cluster.
+        - name: pvcosi-provider
+          secret:
+            secretName: pvcosi-provider-creds
+        # The Supervisor endpoint and this cluster's UID, in the [GC] section of pvcosi.conf.
+        - name: pvcosi-config
+          configMap:
+            name: pvcosi-config

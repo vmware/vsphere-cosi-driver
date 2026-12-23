@@ -34,6 +34,19 @@ import (
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
+const stubBucketID = "stub-bucket"
+
+// stubProvisioner implements one Provisioner RPC and leaves the others to the
+// embedded server, so a test can tell that serveCOSI serves the provisioner it
+// was given.
+type stubProvisioner struct {
+	cosi.UnimplementedProvisionerServer
+}
+
+func (stubProvisioner) DriverGenerateBucketId(context.Context, *cosi.DriverGenerateBucketIdRequest) (*cosi.DriverGenerateBucketIdResponse, error) {
+	return &cosi.DriverGenerateBucketIdResponse{BucketId: stubBucketID}, nil
+}
+
 // socketEndpoint returns a unix endpoint in a short temporary directory, because
 // unix socket paths are limited to about 100 characters.
 func socketEndpoint(t *testing.T) (endpoint, path string) {
@@ -117,7 +130,7 @@ func TestServeCOSI(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serveCOSI(ctx, listener) }()
+	go func() { done <- serveCOSI(ctx, listener, stubProvisioner{}) }()
 
 	conn := dial(t, path)
 	rpcCtx, rpcCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -137,44 +150,22 @@ func TestServeCOSI(t *testing.T) {
 		}
 	})
 
-	provisioner := cosi.NewProvisionerClient(conn)
-	calls := map[string]func() error{
-		"DriverGenerateBucketId": func() error {
-			_, err := provisioner.DriverGenerateBucketId(rpcCtx, &cosi.DriverGenerateBucketIdRequest{})
-			return err
-		},
-		"DriverCreateBucket": func() error {
-			_, err := provisioner.DriverCreateBucket(rpcCtx, &cosi.DriverCreateBucketRequest{})
-			return err
-		},
-		"DriverGetBucket": func() error {
-			_, err := provisioner.DriverGetBucket(rpcCtx, &cosi.DriverGetBucketRequest{})
-			return err
-		},
-		"DriverDeleteBucket": func() error {
-			_, err := provisioner.DriverDeleteBucket(rpcCtx, &cosi.DriverDeleteBucketRequest{})
-			return err
-		},
-		"DriverGenerateBucketAccessId": func() error {
-			_, err := provisioner.DriverGenerateBucketAccessId(rpcCtx, &cosi.DriverGenerateBucketAccessIdRequest{})
-			return err
-		},
-		"DriverGrantBucketAccess": func() error {
-			_, err := provisioner.DriverGrantBucketAccess(rpcCtx, &cosi.DriverGrantBucketAccessRequest{})
-			return err
-		},
-		"DriverRevokeBucketAccess": func() error {
-			_, err := provisioner.DriverRevokeBucketAccess(rpcCtx, &cosi.DriverRevokeBucketAccessRequest{})
-			return err
-		},
-	}
-	for name, call := range calls {
-		t.Run(name+" is not implemented", func(t *testing.T) {
-			if got := status.Code(call()); got != codes.Unimplemented {
-				t.Fatalf("%s code = %v, want %v", name, got, codes.Unimplemented)
-			}
-		})
-	}
+	t.Run("serves the provisioner it is given", func(t *testing.T) {
+		resp, err := cosi.NewProvisionerClient(conn).DriverGenerateBucketId(rpcCtx, &cosi.DriverGenerateBucketIdRequest{})
+		if err != nil {
+			t.Fatalf("DriverGenerateBucketId: %v", err)
+		}
+		if resp.GetBucketId() != stubBucketID {
+			t.Fatalf("bucket ID = %q, want %q from the stub provisioner", resp.GetBucketId(), stubBucketID)
+		}
+	})
+
+	t.Run("an RPC the provisioner leaves out is not implemented", func(t *testing.T) {
+		_, err := cosi.NewProvisionerClient(conn).DriverGetBucket(rpcCtx, &cosi.DriverGetBucketRequest{})
+		if got := status.Code(err); got != codes.Unimplemented {
+			t.Fatalf("DriverGetBucket code = %v, want %v", got, codes.Unimplemented)
+		}
+	})
 
 	cancel()
 	select {
@@ -209,7 +200,7 @@ func TestRun(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- run(ctx, healthListener, cosiListener, &health) }()
+		go func() { done <- run(ctx, healthListener, cosiListener, &health, stubProvisioner{}) }()
 
 		response, err := http.Get("http://" + healthListener.Addr().String() + readinessPath)
 		if err != nil {
@@ -245,7 +236,7 @@ func TestRun(t *testing.T) {
 		var health probes
 
 		done := make(chan error, 1)
-		go func() { done <- run(context.Background(), healthListener, cosiListener, &health) }()
+		go func() { done <- run(context.Background(), healthListener, cosiListener, &health, stubProvisioner{}) }()
 
 		select {
 		case err := <-done:

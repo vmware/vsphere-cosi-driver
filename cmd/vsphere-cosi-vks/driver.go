@@ -42,13 +42,6 @@ func (identityServer) DriverGetInfo(context.Context, *cosi.DriverGetInfoRequest)
 	}, nil
 }
 
-// provisionerServer answers every Provisioner RPC with codes.Unimplemented,
-// through the embedded server, until the driver mirrors claims to the
-// Supervisor.
-type provisionerServer struct {
-	cosi.UnimplementedProvisionerServer
-}
-
 // listenCOSI opens the unix socket the COSI sidecar connects to.
 func listenCOSI(endpoint string) (net.Listener, error) {
 	path, ok := strings.CutPrefix(endpoint, "unix://")
@@ -68,12 +61,12 @@ func listenCOSI(endpoint string) (net.Listener, error) {
 	return listener, nil
 }
 
-// serveCOSI serves the Identity and Provisioner services on listener until ctx
+// serveCOSI serves the Identity service and provisioner on listener until ctx
 // is cancelled, then stops gracefully. It returns nil after a clean shutdown.
-func serveCOSI(ctx context.Context, listener net.Listener) error {
+func serveCOSI(ctx context.Context, listener net.Listener, provisioner cosi.ProvisionerServer) error {
 	server := grpc.NewServer()
 	cosi.RegisterIdentityServer(server, identityServer{})
-	cosi.RegisterProvisionerServer(server, provisionerServer{})
+	cosi.RegisterProvisionerServer(server, provisioner)
 
 	stopped := make(chan struct{})
 	go func() {
