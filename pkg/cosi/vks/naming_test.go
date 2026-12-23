@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
@@ -56,11 +57,11 @@ var invalidUIDs = map[string]string{
 }
 
 // mustNamer returns a namer for validIdentity, failing the test on error.
-func mustNamer(t *testing.T) supervisorNamer {
+func mustNamer(t *testing.T) pvNamer {
 	t.Helper()
-	n, err := newSupervisorNamer(validIdentity())
+	n, err := newPVNamer(validIdentity())
 	if err != nil {
-		t.Fatalf("newSupervisorNamer: %v", err)
+		t.Fatalf("newPVNamer: %v", err)
 	}
 	return n
 }
@@ -81,7 +82,7 @@ func randomUID(r *rand.Rand) types.UID {
 		r.Uint32(), r.Uint32()&0xffff, r.Uint32()&0xffff, r.Uint32()&0xffff, r.Uint64()&0xffffffffffff))
 }
 
-func TestNewSupervisorNamer(t *testing.T) {
+func TestNewPVNamer(t *testing.T) {
 	withUID := func(uid string) config.ClusterIdentity {
 		id := validIdentity()
 		id.UID = types.UID(uid)
@@ -116,24 +117,24 @@ func TestNewSupervisorNamer(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Act
-			_, err := newSupervisorNamer(tc.identity)
+			_, err := newPVNamer(tc.identity)
 
 			// Validate
 			if len(tc.wantErr) == 0 {
 				if err != nil {
-					t.Fatalf("newSupervisorNamer(%+v): %v", tc.identity, err)
+					t.Fatalf("newPVNamer(%+v): %v", tc.identity, err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("newSupervisorNamer(%+v): want error", tc.identity)
+				t.Fatalf("newPVNamer(%+v): want error", tc.identity)
 			}
 			wantErrContains(t, err, tc.wantErr...)
 		})
 	}
 }
 
-func TestSupervisorNamerName(t *testing.T) {
+func TestPVNamerName(t *testing.T) {
 	const otherGuestUID = "6ba73191-774c-4c22-8522-887e5d16da7d"
 	cases := []struct {
 		name       string
@@ -163,7 +164,7 @@ func TestSupervisorNamerName(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Setup
-			n := supervisorNamer{cluster: config.ClusterIdentity{Namespace: "sv-ns", UID: tc.clusterUID}}
+			n := pvNamer{cluster: config.ClusterIdentity{Namespace: "sv-ns", UID: tc.clusterUID}}
 
 			// Act
 			got, err := n.name(tc.guestUID)
@@ -189,7 +190,7 @@ func TestSupervisorNamerName(t *testing.T) {
 	}
 }
 
-func TestSupervisorNamerNameIsValidObjectNameForManyUIDs(t *testing.T) {
+func TestPVNamerNameIsValidObjectNameForManyUIDs(t *testing.T) {
 	// Setup
 	const zeroUID = "00000000-0000-0000-0000-000000000000"
 	r := rand.New(rand.NewPCG(1, 2))
@@ -202,9 +203,9 @@ func TestSupervisorNamerNameIsValidObjectNameForManyUIDs(t *testing.T) {
 	for _, p := range pairs {
 		id := validIdentity()
 		id.UID = p[0]
-		n, err := newSupervisorNamer(id)
+		n, err := newPVNamer(id)
 		if err != nil {
-			t.Fatalf("newSupervisorNamer with cluster UID %q: %v", p[0], err)
+			t.Fatalf("newPVNamer with cluster UID %q: %v", p[0], err)
 		}
 
 		// Act
@@ -229,7 +230,7 @@ func TestSupervisorNamerNameIsValidObjectNameForManyUIDs(t *testing.T) {
 	}
 }
 
-func TestSupervisorNamerObjectMeta(t *testing.T) {
+func TestPVNamerObjectMeta(t *testing.T) {
 	// Setup
 	longName := strings.Repeat("a", 253)
 	yes := true
@@ -276,7 +277,7 @@ func TestSupervisorNamerObjectMeta(t *testing.T) {
 	}
 }
 
-func TestSupervisorNamerObjectMetaReturnsIndependentMetadata(t *testing.T) {
+func TestPVNamerObjectMetaReturnsIndependentMetadata(t *testing.T) {
 	// Setup
 	n := mustNamer(t)
 	guest := &metav1.ObjectMeta{Name: "claim", Namespace: "guest-ns", UID: testGuestUID}
@@ -309,17 +310,17 @@ func TestSupervisorNamerObjectMetaReturnsIndependentMetadata(t *testing.T) {
 	}
 }
 
-func TestSupervisorNamerObjectMetaErrors(t *testing.T) {
+func TestPVNamerObjectMetaErrors(t *testing.T) {
 	cases := []struct {
 		name    string
-		namer   supervisorNamer
+		namer   pvNamer
 		guest   metav1.Object
 		wantErr []string
 	}{
 		{name: "nil interface guest", namer: mustNamer(t), guest: nil, wantErr: []string{"guest object"}},
 		{name: "typed-nil ObjectMeta pointer guest", namer: mustNamer(t), guest: (*metav1.ObjectMeta)(nil),
 			wantErr: []string{"guest object"}},
-		{name: "zero-value namer", namer: supervisorNamer{}, guest: &metav1.ObjectMeta{UID: testGuestUID},
+		{name: "zero-value namer", namer: pvNamer{}, guest: &metav1.ObjectMeta{UID: testGuestUID},
 			wantErr: []string{"cluster UID"}},
 		{name: "invalid guest UID", namer: mustNamer(t), guest: &metav1.ObjectMeta{UID: "not-a-uid"},
 			wantErr: []string{"guest UID", `"not-a-uid"`}},

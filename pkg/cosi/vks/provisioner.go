@@ -48,14 +48,14 @@ type Provisioner struct {
 
 	guest      GuestClient
 	supervisor SupervisorClient
-	namer      supervisorNamer
+	namer      pvNamer
 	log        *zap.SugaredLogger
 }
 
 // NewProvisioner returns a Provisioner for the cluster identified by cluster.
 func NewProvisioner(guest GuestClient, supervisor SupervisorClient,
 	cluster config.ClusterIdentity, log *zap.SugaredLogger) (*Provisioner, error) {
-	namer, err := newSupervisorNamer(cluster)
+	namer, err := newPVNamer(cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,7 @@ func NewProvisioner(guest GuestClient, supervisor SupervisorClient,
 // claimUID returns the guest claim UID that a bucket ID names.
 func claimUID(bucketID string) (types.UID, error) {
 	uid, ok := strings.CutPrefix(bucketID, guestBucketPrefix)
-	if !ok || !canonicalUID.MatchString(uid) {
+	if !ok || !config.IsCanonicalUID(types.UID(uid)) {
 		return "", errNotGuestBucketID
 	}
 	return types.UID(uid), nil
@@ -94,27 +94,27 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	supervisorClaim, err := p.namer.supervisorBucketClaim(guestClaim)
+	pvClaim, err := p.namer.pvBucketClaim(guestClaim)
 	if errors.Is(err, errExistingBucketName) {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket claim")
 	}
-	if err := p.supervisor.CreateBucketClaim(ctx, supervisorClaim); err != nil {
+	if err := p.supervisor.CreateBucketClaim(ctx, pvClaim); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			p.log.Errorw("unable to create the Supervisor bucket claim", "claim", supervisorClaim.Name, "error", err)
+			p.log.Errorw("unable to create the Supervisor bucket claim", "claim", pvClaim.Name, "error", err)
 			return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket claim")
 		}
-		if err := p.checkExistingClaim(ctx, supervisorClaim); err != nil {
+		if err := p.checkExistingClaim(ctx, pvClaim); err != nil {
 			return nil, err
 		}
 	}
-	info, err := p.supervisorBucketInfo(ctx, supervisorClaim.Name)
+	info, err := p.supervisorBucketInfo(ctx, pvClaim.Name)
 	if err != nil {
 		return nil, err
 	}
-	p.log.Infow("bucket is ready", "claim", supervisorClaim.Name)
+	p.log.Infow("bucket is ready", "claim", pvClaim.Name)
 	return &cosi.DriverCreateBucketResponse{BucketInfo: info}, nil
 }
 

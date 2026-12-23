@@ -38,10 +38,10 @@ import (
 )
 
 const (
-	testHostingNS           = "cluster-ns"
-	testBucketID            = guestBucketPrefix + testGuestUID
-	testSupervisorClaimName = testClusterUID + "-" + testGuestUID
-	testSupBucket           = "supervisor-bucket"
+	testHostingNS   = "cluster-ns"
+	testBucketID    = guestBucketPrefix + testGuestUID
+	testPVClaimName = testClusterUID + "-" + testGuestUID
+	testSupBucket   = "supervisor-bucket"
 )
 
 // fixture is a Provisioner over fake guest and Supervisor clusters.
@@ -69,9 +69,9 @@ func claimWithUID(uid types.UID) *cosiv1alpha2.BucketClaim {
 	}
 }
 
-func readySupervisorClaim() *cosiv1alpha2.BucketClaim {
+func readyPVClaim() *cosiv1alpha2.BucketClaim {
 	return &cosiv1alpha2.BucketClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: testSupervisorClaimName, Namespace: testHostingNS},
+		ObjectMeta: metav1.ObjectMeta{Name: testPVClaimName, Namespace: testHostingNS},
 		Spec: cosiv1alpha2.BucketClaimSpec{
 			BucketClassName: "class",
 			Protocols:       []cosiv1alpha2.ObjectProtocol{cosiv1alpha2.ObjectProtocolS3},
@@ -83,9 +83,9 @@ func readySupervisorClaim() *cosiv1alpha2.BucketClaim {
 	}
 }
 
-// provisionedSupervisorClaim is ready the way a Supervisor that reports conditions says so.
-func provisionedSupervisorClaim() *cosiv1alpha2.BucketClaim {
-	claim := readySupervisorClaim()
+// provisionedPVClaim is ready the way a Supervisor that reports conditions says so.
+func provisionedPVClaim() *cosiv1alpha2.BucketClaim {
+	claim := readyPVClaim()
 	claim.Status.ReadyToUse = nil
 	claim.Status.Conditions = []metav1.Condition{{
 		Type: cosiv1alpha2.ProvisionedConditionType, Status: metav1.ConditionTrue,
@@ -167,9 +167,9 @@ func TestDriverCreateBucket(t *testing.T) {
 	otherUID := types.UID("33333333-3333-3333-3333-333333333333")
 	existingName := claimWithUID(testGuestUID)
 	existingName.Spec.ExistingBucketName = "static"
-	failed := readySupervisorClaim()
+	failed := readyPVClaim()
 	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("failed")}
-	notReady := readySupervisorClaim()
+	notReady := readyPVClaim()
 	notReady.Status.ReadyToUse = ptr.To(false)
 
 	tests := []struct {
@@ -190,7 +190,7 @@ func TestDriverCreateBucket(t *testing.T) {
 		{
 			name:       "returns the bucket once the Supervisor claim is ready",
 			guest:      []client.Object{guestBucket(testGuestUID), claimWithUID(testGuestUID)},
-			supervisor: []client.Object{readySupervisorClaim(), supervisorBucket(s3Info)},
+			supervisor: []client.Object{readyPVClaim(), supervisorBucket(s3Info)},
 			bucketID:   testBucketID,
 			want:       codes.OK,
 			wantCreate: true,
@@ -214,7 +214,7 @@ func TestDriverCreateBucket(t *testing.T) {
 		{
 			name:       "waits while the Supervisor bucket has no S3 information",
 			guest:      []client.Object{guestBucket(testGuestUID), claimWithUID(testGuestUID)},
-			supervisor: []client.Object{readySupervisorClaim(), supervisorBucket(nil)},
+			supervisor: []client.Object{readyPVClaim(), supervisorBucket(nil)},
 			bucketID:   testBucketID,
 			want:       codes.Unavailable,
 			wantCreate: true,
@@ -269,7 +269,7 @@ func TestDriverCreateBucket(t *testing.T) {
 				}
 			}
 			got := &cosiv1alpha2.BucketClaim{}
-			err = f.supervisor.Get(context.Background(), client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorClaimName}, got)
+			err = f.supervisor.Get(context.Background(), client.ObjectKey{Namespace: testHostingNS, Name: testPVClaimName}, got)
 			if !tc.wantCreate {
 				if !apierrors.IsNotFound(err) {
 					t.Fatalf("no Supervisor claim should exist, got err=%v", err)
@@ -303,9 +303,9 @@ func TestDriverGetBucket(t *testing.T) {
 		bucketID   string
 		want       codes.Code
 	}{
-		{"ready", []client.Object{readySupervisorClaim(), supervisorBucket(s3Info)}, testBucketID, codes.OK},
-		{"ready by condition", []client.Object{provisionedSupervisorClaim(), supervisorBucket(s3Info)}, testBucketID, codes.OK},
-		{"not ready", []client.Object{func() client.Object { c := readySupervisorClaim(); c.Status.ReadyToUse = ptr.To(false); return c }()}, testBucketID, codes.Unavailable},
+		{"ready", []client.Object{readyPVClaim(), supervisorBucket(s3Info)}, testBucketID, codes.OK},
+		{"ready by condition", []client.Object{provisionedPVClaim(), supervisorBucket(s3Info)}, testBucketID, codes.OK},
+		{"not ready", []client.Object{func() client.Object { c := readyPVClaim(); c.Status.ReadyToUse = ptr.To(false); return c }()}, testBucketID, codes.Unavailable},
 		{"unknown", nil, testBucketID, codes.NotFound},
 		{"bad ID", nil, "other", codes.InvalidArgument},
 	}
@@ -320,13 +320,13 @@ func TestDriverGetBucket(t *testing.T) {
 
 func TestDriverDeleteBucket(t *testing.T) {
 	ctx := context.Background()
-	f := newFixture(t, nil, []client.Object{readySupervisorClaim()})
+	f := newFixture(t, nil, []client.Object{readyPVClaim()})
 	req := &cosi.DriverDeleteBucketRequest{BucketId: testBucketID}
 
 	if _, err := f.p.DriverDeleteBucket(ctx, req); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	err := f.supervisor.Get(ctx, client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorClaimName}, &cosiv1alpha2.BucketClaim{})
+	err := f.supervisor.Get(ctx, client.ObjectKey{Namespace: testHostingNS, Name: testPVClaimName}, &cosiv1alpha2.BucketClaim{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("claim should be gone, got err=%v", err)
 	}
@@ -354,7 +354,7 @@ func TestSupervisorError(t *testing.T) {
 	f := newFixture(t, nil, nil)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := f.p.supervisorError("bucket claim", testSupervisorClaimName, &cosiv1alpha2.TimestampedError{Message: tc.message})
+			err := f.p.supervisorError("bucket claim", testPVClaimName, &cosiv1alpha2.TimestampedError{Message: tc.message})
 			wantCode(t, err, codes.Unavailable)
 			if got := status.Convert(err).Message(); got != tc.want {
 				t.Fatalf("message = %q, want %q", got, tc.want)
@@ -373,7 +373,7 @@ func TestDriverCreateBucketRejectsAClaimMadeForAnotherRequest(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			existing := readySupervisorClaim()
+			existing := readyPVClaim()
 			tc.change(existing)
 			f := newFixture(t, []client.Object{guestBucket(testGuestUID), claimWithUID(testGuestUID)},
 				[]client.Object{existing, supervisorBucket(s3Info)})
@@ -411,7 +411,7 @@ func TestDriverCreateBucketRetriesWhenTheExistingClaimIsGone(t *testing.T) {
 }
 
 func TestDriverGetBucketShowsTheSupervisorError(t *testing.T) {
-	failed := readySupervisorClaim()
+	failed := readyPVClaim()
 	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("no access policy for the object store")}
 	f := newFixture(t, nil, []client.Object{failed, supervisorBucket(s3Info)})
 
@@ -424,11 +424,11 @@ func TestDriverGetBucketShowsTheSupervisorError(t *testing.T) {
 
 func TestDriverDeleteBucketWaitsForTheClaimToBeGone(t *testing.T) {
 	ctx := context.Background()
-	held := readySupervisorClaim()
+	held := readyPVClaim()
 	held.Finalizers = []string{"test/hold"}
 	f := newFixture(t, nil, []client.Object{held})
 	req := &cosi.DriverDeleteBucketRequest{BucketId: testBucketID}
-	key := client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorClaimName}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testPVClaimName}
 
 	_, err := f.p.DriverDeleteBucket(ctx, req)
 	wantCode(t, err, codes.Unavailable)

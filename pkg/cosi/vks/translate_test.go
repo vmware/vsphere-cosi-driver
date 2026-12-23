@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 )
 
@@ -46,8 +47,8 @@ func guestClaim() *cosiv1alpha2.BucketClaim {
 	}
 }
 
-// TestSupervisorBucketClaim runs supervisorBucketClaim over spec, metadata and error cases.
-func TestSupervisorBucketClaim(t *testing.T) {
+// TestPVBucketClaim runs pvBucketClaim over spec, metadata and error cases.
+func TestPVBucketClaim(t *testing.T) {
 	tests := []struct {
 		name       string
 		guest      func() *cosiv1alpha2.BucketClaim
@@ -105,7 +106,7 @@ func TestSupervisorBucketClaim(t *testing.T) {
 			guest := tt.guest()
 			guestBefore := guest.DeepCopy()
 
-			got, err := n.supervisorBucketClaim(guest)
+			got, err := n.pvBucketClaim(guest)
 
 			if tt.wantErr != nil || tt.wantErrSub != "" {
 				if err == nil {
@@ -123,7 +124,7 @@ func TestSupervisorBucketClaim(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("supervisorBucketClaim: %v", err)
+				t.Fatalf("pvBucketClaim: %v", err)
 			}
 			wantMeta, err := n.objectMeta(guest)
 			if err != nil {

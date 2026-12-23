@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
 // accountPrefix starts the account name the sidecar gives a BucketAccess: the
@@ -39,16 +40,16 @@ var errNotAccountName = errors.New("account is not a name of the form ba-<access
 // accessUID returns the guest BucketAccess UID that an account names.
 func accessUID(account string) (types.UID, error) {
 	uid, ok := strings.CutPrefix(account, accountPrefix)
-	if !ok || !canonicalUID.MatchString(uid) {
+	if !ok || !config.IsCanonicalUID(types.UID(uid)) {
 		return "", errNotAccountName
 	}
 	return types.UID(uid), nil
 }
 
-// supervisorBucketAccess returns the Supervisor copy of a guest BucketAccess for one
+// pvBucketAccess returns the Supervisor copy of a guest BucketAccess for one
 // Supervisor claim. The access Secret has the name of the copy, which is unique
 // in the hosting namespace.
-func (n supervisorNamer) supervisorBucketAccess(guest *cosiv1alpha2.BucketAccess, claimName string,
+func (n pvNamer) pvBucketAccess(guest *cosiv1alpha2.BucketAccess, claimName string,
 	modes cosiv1alpha2.BucketAccessModes) (*cosiv1alpha2.BucketAccess, error) {
 	meta, err := n.objectMeta(guest)
 	if err != nil {
@@ -131,7 +132,7 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, guestReadError(err, "bucket access")
 	}
-	supervisorAccess, err := p.namer.supervisorBucketAccess(guest, claimName, cosiv1alpha2.BucketAccessModes{
+	pvAccess, err := p.namer.pvBucketAccess(guest, claimName, cosiv1alpha2.BucketAccessModes{
 		ObjectData:     apiAccessMode(requested.GetObjectDataAccessMode()),
 		ObjectMetadata: apiAccessMode(requested.GetObjectMetadataAccessMode()),
 		BucketMetadata: apiAccessMode(requested.GetBucketMetadataAccessMode()),
@@ -139,16 +140,16 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket access")
 	}
-	if err := p.supervisor.CreateBucketAccess(ctx, supervisorAccess); err != nil {
+	if err := p.supervisor.CreateBucketAccess(ctx, pvAccess); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			p.log.Errorw("unable to create the Supervisor bucket access", "access", supervisorAccess.Name, "error", err)
+			p.log.Errorw("unable to create the Supervisor bucket access", "access", pvAccess.Name, "error", err)
 			return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket access")
 		}
-		if err := p.checkExistingAccess(ctx, supervisorAccess); err != nil {
+		if err := p.checkExistingAccess(ctx, pvAccess); err != nil {
 			return nil, err
 		}
 	}
-	creds, err := p.supervisorCredentials(ctx, supervisorAccess)
+	creds, err := p.supervisorCredentials(ctx, pvAccess)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +157,7 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	p.log.Infow("bucket access is ready", "access", supervisorAccess.Name)
+	p.log.Infow("bucket access is ready", "access", pvAccess.Name)
 	return &cosi.DriverGrantBucketAccessResponse{
 		Buckets:     []*cosi.DriverGrantBucketAccessResponse_AccessGrantedBucket{{BucketId: requested.GetBucketId(), BucketInfo: info}},
 		Credentials: creds,
@@ -182,7 +183,7 @@ func (p *Provisioner) checkExistingAccess(ctx context.Context, want *cosiv1alpha
 }
 
 // sameAccessRequest reports whether two Supervisor access specs ask for the
-// same grant. want holds exactly one claim, as supervisorBucketAccess builds it.
+// same grant. want holds exactly one claim, as pvBucketAccess builds it.
 func sameAccessRequest(have, want cosiv1alpha2.BucketAccessSpec) bool {
 	return have.BucketAccessClassName == want.BucketAccessClassName &&
 		have.Protocol == want.Protocol &&
@@ -220,21 +221,21 @@ func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil
 }
 
-// supervisorCredentials returns the S3 credentials the Supervisor issued for the
-// requested access, or Unavailable while it has not made them ready.
+// supervisorCredentials returns the S3 credentials the Supervisor issued for
+// pvAccess, or Unavailable while it has not made them ready.
 func (p *Provisioner) supervisorCredentials(ctx context.Context,
-	requested *cosiv1alpha2.BucketAccess) (*cosi.CredentialInfo, error) {
-	supervisorAccess, err := p.supervisor.GetBucketAccess(ctx, requested.Name)
+	pvAccess *cosiv1alpha2.BucketAccess) (*cosi.CredentialInfo, error) {
+	supervisorAccess, err := p.supervisor.GetBucketAccess(ctx, pvAccess.Name)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
 	}
 	if supervisorAccess.Status.Error != nil {
-		return nil, p.supervisorError("bucket access", requested.Name, supervisorAccess.Status.Error)
+		return nil, p.supervisorError("bucket access", pvAccess.Name, supervisorAccess.Status.Error)
 	}
 	if !provisioned(supervisorAccess.Status.Conditions, supervisorAccess.Status.ReadyToUse) {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is not ready")
 	}
-	secret, err := p.supervisor.GetSecret(ctx, requested.Spec.BucketClaims[0].AccessSecretName)
+	secret, err := p.supervisor.GetSecret(ctx, pvAccess.Spec.BucketClaims[0].AccessSecretName)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor access secret")
 	}

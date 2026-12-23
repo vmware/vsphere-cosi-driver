@@ -34,9 +34,9 @@ import (
 )
 
 const (
-	testAccessUID            = "44444444-4444-4444-4444-444444444444"
-	testAccountID            = accountPrefix + testAccessUID
-	testSupervisorAccessName = testClusterUID + "-" + testAccessUID
+	testAccessUID    = "44444444-4444-4444-4444-444444444444"
+	testAccountID    = accountPrefix + testAccessUID
+	testPVAccessName = testClusterUID + "-" + testAccessUID
 )
 
 func guestAccess() *cosiv1alpha2.BucketAccess {
@@ -54,29 +54,29 @@ func guestAccess() *cosiv1alpha2.BucketAccess {
 func grantedAccessSpec() cosiv1alpha2.BucketAccessSpec {
 	return cosiv1alpha2.BucketAccessSpec{
 		BucketClaims: []cosiv1alpha2.BucketClaimAccess{{
-			BucketClaimName: testSupervisorClaimName,
+			BucketClaimName: testPVClaimName,
 			AccessModes: cosiv1alpha2.BucketAccessModes{
 				ObjectData:     cosiv1alpha2.BucketAccessModeReadOnly,
 				ObjectMetadata: cosiv1alpha2.BucketAccessModeReadWrite,
 			},
-			AccessSecretName: testSupervisorAccessName,
+			AccessSecretName: testPVAccessName,
 		}},
 		BucketAccessClassName: "access-class",
 		Protocol:              cosiv1alpha2.ObjectProtocolS3,
 	}
 }
 
-func supervisorAccess(ready bool) *cosiv1alpha2.BucketAccess {
+func pvAccess(ready bool) *cosiv1alpha2.BucketAccess {
 	return &cosiv1alpha2.BucketAccess{
-		ObjectMeta: metav1.ObjectMeta{Name: testSupervisorAccessName, Namespace: testHostingNS},
+		ObjectMeta: metav1.ObjectMeta{Name: testPVAccessName, Namespace: testHostingNS},
 		Spec:       grantedAccessSpec(),
 		Status:     cosiv1alpha2.BucketAccessStatus{ReadyToUse: ptr.To(ready)},
 	}
 }
 
-// provisionedSupervisorAccess is ready the way a Supervisor that reports conditions says so.
-func provisionedSupervisorAccess() *cosiv1alpha2.BucketAccess {
-	access := supervisorAccess(false)
+// provisionedPVAccess is ready the way a Supervisor that reports conditions says so.
+func provisionedPVAccess() *cosiv1alpha2.BucketAccess {
+	access := pvAccess(false)
 	access.Status.ReadyToUse = nil
 	access.Status.Conditions = []metav1.Condition{{
 		Type: cosiv1alpha2.ProvisionedConditionType, Status: metav1.ConditionTrue,
@@ -85,7 +85,7 @@ func provisionedSupervisorAccess() *cosiv1alpha2.BucketAccess {
 }
 
 func accessSecret(data map[string]string) *corev1.Secret {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testSupervisorAccessName, Namespace: testHostingNS}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testPVAccessName, Namespace: testHostingNS}}
 	secret.Data = map[string][]byte{}
 	for k, v := range data {
 		secret.Data[k] = []byte(v)
@@ -142,7 +142,7 @@ func TestDriverGenerateBucketAccessId(t *testing.T) {
 }
 
 func TestDriverGrantBucketAccess(t *testing.T) {
-	ready := []client.Object{supervisorAccess(true), accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)}
+	ready := []client.Object{pvAccess(true), accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)}
 	tests := []struct {
 		name       string
 		guest      []client.Object
@@ -159,47 +159,47 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 		{
 			name:       "returns the credentials when the Supervisor access reports only the Provisioned condition",
 			guest:      []client.Object{guestAccess()},
-			supervisor: []client.Object{provisionedSupervisorAccess(), accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)},
+			supervisor: []client.Object{provisionedPVAccess(), accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)},
 			want:       codes.OK,
 		},
 		{
 			name:       "creates the access and retries until ready",
 			guest:      []client.Object{guestAccess()},
-			supervisor: []client.Object{readySupervisorClaim(), supervisorBucket(s3Info)},
+			supervisor: []client.Object{readyPVClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:       "waits while the Supervisor access is not ready",
 			guest:      []client.Object{guestAccess()},
-			supervisor: []client.Object{supervisorAccess(false), accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)},
+			supervisor: []client.Object{pvAccess(false), accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:  "waits while the Supervisor access reports an error",
 			guest: []client.Object{guestAccess()},
 			supervisor: []client.Object{func() client.Object {
-				a := supervisorAccess(true)
+				a := pvAccess(true)
 				a.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("failed")}
 				return a
-			}(), accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)},
+			}(), accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)},
 			want: codes.Unavailable,
 		},
 		{
 			name:       "waits while the access secret is missing",
 			guest:      []client.Object{guestAccess()},
-			supervisor: []client.Object{supervisorAccess(true), readySupervisorClaim(), supervisorBucket(s3Info)},
+			supervisor: []client.Object{pvAccess(true), readyPVClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:       "waits while the access secret has no credentials",
 			guest:      []client.Object{guestAccess()},
-			supervisor: []client.Object{supervisorAccess(true), accessSecret(nil), readySupervisorClaim(), supervisorBucket(s3Info)},
+			supervisor: []client.Object{pvAccess(true), accessSecret(nil), readyPVClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:       "the Supervisor claim for the bucket is missing",
 			guest:      []client.Object{guestAccess()},
-			supervisor: []client.Object{supervisorAccess(true), accessSecret(s3Credentials)},
+			supervisor: []client.Object{pvAccess(true), accessSecret(s3Credentials)},
 			want:       codes.NotFound,
 		},
 		{
@@ -261,12 +261,12 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 }
 
 func TestDriverGrantBucketAccessCreatesTheSupervisorCopy(t *testing.T) {
-	f := newFixture(t, []client.Object{guestAccess()}, []client.Object{readySupervisorClaim(), supervisorBucket(s3Info)})
+	f := newFixture(t, []client.Object{guestAccess()}, []client.Object{readyPVClaim(), supervisorBucket(s3Info)})
 	_, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
 	wantCode(t, err, codes.Unavailable)
 
 	got := &cosiv1alpha2.BucketAccess{}
-	key := client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorAccessName}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testPVAccessName}
 	if err := f.supervisor.Get(context.Background(), key, got); err != nil {
 		t.Fatalf("Supervisor access: %v", err)
 	}
@@ -274,8 +274,8 @@ func TestDriverGrantBucketAccessCreatesTheSupervisorCopy(t *testing.T) {
 		t.Fatalf("spec = %+v", got.Spec)
 	}
 	want := cosiv1alpha2.BucketClaimAccess{
-		BucketClaimName:  testSupervisorClaimName,
-		AccessSecretName: testSupervisorAccessName,
+		BucketClaimName:  testPVClaimName,
+		AccessSecretName: testPVAccessName,
 		AccessModes: cosiv1alpha2.BucketAccessModes{
 			ObjectData:     cosiv1alpha2.BucketAccessModeReadOnly,
 			ObjectMetadata: cosiv1alpha2.BucketAccessModeReadWrite,
@@ -295,13 +295,13 @@ func TestDriverGrantBucketAccessCreatesTheSupervisorCopy(t *testing.T) {
 
 func TestDriverRevokeBucketAccess(t *testing.T) {
 	ctx := context.Background()
-	f := newFixture(t, nil, []client.Object{supervisorAccess(true)})
+	f := newFixture(t, nil, []client.Object{pvAccess(true)})
 	req := &cosi.DriverRevokeBucketAccessRequest{AccountId: testAccountID}
 
 	if _, err := f.p.DriverRevokeBucketAccess(ctx, req); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
-	err := f.supervisor.Get(ctx, client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorAccessName}, &cosiv1alpha2.BucketAccess{})
+	err := f.supervisor.Get(ctx, client.ObjectKey{Namespace: testHostingNS, Name: testPVAccessName}, &cosiv1alpha2.BucketAccess{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("access should be gone, got err=%v", err)
 	}
@@ -330,10 +330,10 @@ func TestDriverGrantBucketAccessRejectsAnAccessMadeForAnotherGrant(t *testing.T)
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			existing := supervisorAccess(true)
+			existing := pvAccess(true)
 			tc.change(&existing.Spec)
 			f := newFixture(t, []client.Object{guestAccess()},
-				[]client.Object{existing, accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)})
+				[]client.Object{existing, accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)})
 
 			resp, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
 			wantCode(t, err, codes.AlreadyExists)
@@ -345,10 +345,10 @@ func TestDriverGrantBucketAccessRejectsAnAccessMadeForAnotherGrant(t *testing.T)
 }
 
 func TestDriverGrantBucketAccessShowsTheSupervisorError(t *testing.T) {
-	failed := supervisorAccess(true)
+	failed := pvAccess(true)
 	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("no access policy for the object store")}
 	f := newFixture(t, []client.Object{guestAccess()},
-		[]client.Object{failed, accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)})
+		[]client.Object{failed, accessSecret(s3Credentials), readyPVClaim(), supervisorBucket(s3Info)})
 
 	_, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
 	wantCode(t, err, codes.Unavailable)
@@ -359,11 +359,11 @@ func TestDriverGrantBucketAccessShowsTheSupervisorError(t *testing.T) {
 
 func TestDriverRevokeBucketAccessWaitsForTheAccessToBeGone(t *testing.T) {
 	ctx := context.Background()
-	held := supervisorAccess(true)
+	held := pvAccess(true)
 	held.Finalizers = []string{"test/hold"}
 	f := newFixture(t, nil, []client.Object{held})
 	req := &cosi.DriverRevokeBucketAccessRequest{AccountId: testAccountID}
-	key := client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorAccessName}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testPVAccessName}
 
 	_, err := f.p.DriverRevokeBucketAccess(ctx, req)
 	wantCode(t, err, codes.Unavailable)
