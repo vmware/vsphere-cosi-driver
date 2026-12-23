@@ -69,7 +69,7 @@ func runCommand(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	provisioner, err := newProvisioner(ctx, log, options)
+	provisioner, err := newProvisioner(ctx, log, options, rest.InClusterConfig)
 	if err != nil {
 		log.Errorw("unable to create the provisioner", "error", err)
 		return 1
@@ -87,13 +87,11 @@ func serveDriver(ctx context.Context, log *zap.SugaredLogger, provisioner cosi.P
 	return 0
 }
 
-// inClusterConfig loads the pod's Kubernetes configuration. Tests replace it.
-var inClusterConfig = rest.InClusterConfig
-
-// newProvisioner wires the COSI backend to per-ObjectStore Secrets, using the
-// in-cluster Kubernetes configuration.
-func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverOptions) (cosi.ProvisionerServer, error) {
-	restConfig, err := inClusterConfig()
+// newProvisioner wires the COSI backend to per-ObjectStore Secrets. loadConfig supplies the
+// Kubernetes configuration: the driver passes rest.InClusterConfig, and tests pass a fake.
+func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverOptions,
+	loadConfig func() (*rest.Config, error)) (cosi.ProvisionerServer, error) {
+	restConfig, err := loadConfig()
 	if err != nil {
 		return nil, fmt.Errorf("unable to load the in-cluster config: %w", err)
 	}

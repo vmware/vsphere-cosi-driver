@@ -110,9 +110,7 @@ func TestNewProvisionerForConfigDefaultsNamespace(t *testing.T) {
 func TestNewProvisionerUsesInClusterConfig(t *testing.T) {
 	t.Setenv("POD_NAMESPACE", "svc-cosi-test")
 	cfg, paths := fakeAPIServer(t)
-	original := inClusterConfig
-	inClusterConfig = func() (*rest.Config, error) { return cfg, nil }
-	t.Cleanup(func() { inClusterConfig = original })
+	loadConfig := func() (*rest.Config, error) { return cfg, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -120,7 +118,7 @@ func TestNewProvisionerUsesInClusterConfig(t *testing.T) {
 		kubernetesClientQPS:   kubernetesClientQPS,
 		kubernetesClientBurst: kubernetesClientBurst,
 	}
-	if _, err := newProvisioner(ctx, zap.NewNop().Sugar(), options); err != nil {
+	if _, err := newProvisioner(ctx, zap.NewNop().Sugar(), options, loadConfig); err != nil {
 		t.Fatalf("newProvisioner: %v", err)
 	}
 	if path := awaitFirstSecretRequest(t, paths); !strings.Contains(path, "/namespaces/svc-cosi-test/secrets") {

@@ -156,6 +156,9 @@ func canonicalHeaderValue(r *http.Request, name string) string {
 	return strings.Join(strings.Fields(strings.Join(r.Header.Values(name), ",")), " ")
 }
 
+// payloadHash returns the payload hash to check the signature against. A request that carries
+// X-Amz-Content-Sha256 is trusted, so a body changed after signing is not caught in that case.
+// Real AWS checks the body against the signed hash; this fake does not re-hash it.
 func payloadHash(r *http.Request, body []byte) string {
 	if h := r.Header.Get("X-Amz-Content-Sha256"); h != "" {
 		return h

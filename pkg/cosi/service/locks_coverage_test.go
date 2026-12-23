@@ -95,15 +95,18 @@ func (k *keyedMutex) refsOn(key string) int {
 	return 0
 }
 
-// waitForRefs polls until want callers are registered on key. It gives up after one second, and
-// the caller's own assertions then report what happened.
-func waitForRefs(k *keyedMutex, key string, want int) {
+// waitForRefs polls until want callers are registered on key. After one second it reports an
+// error. It uses Errorf, not Fatalf, because the first call runs on the acquirer's goroutine,
+// where Fatalf must not be called.
+func waitForRefs(t *testing.T, k *keyedMutex, key string, want int) {
+	t.Helper()
 	for range 1000 {
 		if k.refsOn(key) == want {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
+	t.Errorf("key %q: want %d callers registered after one second, have %d", key, want, k.refsOn(key))
 }
 
 // contextStartingWaiter is the context of a caller that takes the key and is canceled
@@ -152,7 +155,7 @@ func TestKeyedMutexHandsKeyToWaiterWhenAcquirerIsCanceled(t *testing.T) {
 			waiterOutcome <- outcome{unlock: unlock, err: err}
 		}()
 		// The acquirer and the waiter are both registered on the key.
-		waitForRefs(&k, "a", 2)
+		waitForRefs(t, &k, "a", 2)
 	}
 
 	acquirerErr := make(chan error, 1)
@@ -161,7 +164,7 @@ func TestKeyedMutexHandsKeyToWaiterWhenAcquirerIsCanceled(t *testing.T) {
 		acquirerErr <- err
 	}()
 	// The acquirer must be queued behind the holder before the holder lets go.
-	waitForRefs(&k, "a", 2)
+	waitForRefs(t, &k, "a", 2)
 	holderUnlock()
 
 	if err := <-acquirerErr; !errors.Is(err, context.Canceled) {
