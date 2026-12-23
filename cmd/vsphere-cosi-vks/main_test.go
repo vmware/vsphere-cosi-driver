@@ -18,11 +18,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
 func TestParseOptions(t *testing.T) {
@@ -48,6 +53,47 @@ func TestParseOptions(t *testing.T) {
 				t.Fatalf("parseOptions(%q) address = %q, want %q", tc.args, got.healthProbeBindAddress, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseOptionsSupervisorConfiguration(t *testing.T) {
+	t.Run("defaults to the paths VKS mounts", func(t *testing.T) {
+		got, err := parseOptions(nil)
+		if err != nil {
+			t.Fatalf("parseOptions: %v", err)
+		}
+		if got.providerCredsDir != config.DefaultProviderCredsDir || got.configPath != config.DefaultConfigPath {
+			t.Fatalf("defaults = %q and %q", got.providerCredsDir, got.configPath)
+		}
+	})
+
+	t.Run("overrides both", func(t *testing.T) {
+		got, err := parseOptions([]string{"--provider-credentials-dir=/creds", "--config-path=/conf/pvcosi.conf"})
+		if err != nil {
+			t.Fatalf("parseOptions: %v", err)
+		}
+		if got.providerCredsDir != "/creds" || got.configPath != "/conf/pvcosi.conf" {
+			t.Fatalf("options = %q and %q", got.providerCredsDir, got.configPath)
+		}
+	})
+
+	for _, arg := range []string{"--provider-credentials-dir=", "--config-path="} {
+		t.Run("rejects an empty "+arg, func(t *testing.T) {
+			if _, err := parseOptions([]string{arg}); err == nil {
+				t.Fatalf("parseOptions(%q) accepted an empty value", arg)
+			}
+		})
+	}
+}
+
+func TestNewProvisionerReportsMissingConfiguration(t *testing.T) {
+	opts := options{
+		providerCredsDir: t.TempDir(),
+		configPath:       filepath.Join(t.TempDir(), "absent.conf"),
+	}
+	_, err := newProvisioner(opts, zap.NewNop().Sugar())
+	if !errors.Is(err, config.ErrMissing) {
+		t.Fatalf("newProvisioner error = %v, want one that wraps config.ErrMissing", err)
 	}
 }
 
