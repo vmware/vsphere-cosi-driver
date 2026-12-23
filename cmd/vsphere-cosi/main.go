@@ -40,44 +40,68 @@ import (
 )
 
 func main() {
-	options, err := parseDriverOptions(os.Args[1:])
+	os.Exit(runCommand(os.Args[1:]))
+}
+
+// runCommand is main without the process exit: it returns the exit status.
+func runCommand(args []string) int {
+	options, err := parseDriverOptions(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return
+			return 0
 		}
 		fmt.Fprintf(os.Stderr, "invalid command-line options: %v\n", err)
-		os.Exit(2)
+		return 2
 	}
 
 	log, err := newLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "unable to create logger: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	endpoint := os.Getenv(cositypes.EnvVarEndpoint)
 	if endpoint == "" {
 		log.Errorw("COSI endpoint cannot be empty", "environment_variable", cositypes.EnvVarEndpoint)
-		os.Exit(1)
+		return 1
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	provisioner, err := newProvisioner(ctx, log, options)
+	provisioner, err := newProvisioner(ctx, log, options, rest.InClusterConfig)
 	if err != nil {
 		log.Errorw("unable to create the provisioner", "error", err)
-		os.Exit(1)
+		return 1
 	}
-
-	if err := service.NewDriver(log, provisioner).Run(ctx, endpoint); err != nil {
-		log.Errorw("exiting on error", "error", err)
-		os.Exit(1)
-	}
+	return serveDriver(ctx, log, provisioner, endpoint)
 }
 
-// newProvisioner wires the COSI backend to per-ObjectStore Secrets.
-func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverOptions) (cosi.ProvisionerServer, error) {
+// serveDriver serves the COSI driver on endpoint until ctx is cancelled and
+// returns the exit status.
+func serveDriver(ctx context.Context, log *zap.SugaredLogger, provisioner cosi.ProvisionerServer, endpoint string) int {
+	if err := service.NewDriver(log, provisioner).Run(ctx, endpoint); err != nil {
+		log.Errorw("exiting on error", "error", err)
+		return 1
+	}
+	return 0
+}
+
+// newProvisioner wires the COSI backend to per-ObjectStore Secrets. loadConfig supplies the
+// Kubernetes configuration: the driver passes rest.InClusterConfig, and tests pass a fake.
+func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverOptions,
+	loadConfig func() (*rest.Config, error)) (cosi.ProvisionerServer, error) {
+	restConfig, err := loadConfig()
+	if err != nil {
+		return nil, fmt.Errorf("unable to load the in-cluster config: %w", err)
+	}
+	return newProvisionerForConfig(ctx, log, options, restConfig)
+}
+
+// newProvisionerForConfig is newProvisioner with the Kubernetes configuration supplied
+// by the caller, so tests can point it at a fake API server.
+func newProvisionerForConfig(ctx context.Context, log *zap.SugaredLogger, options driverOptions,
+	restConfig *rest.Config) (cosi.ProvisionerServer, error) {
 	// Supervisor Services run in an AppPlatform-generated svc-cosi-* namespace.
 	// Use the Downward API namespace so the Secret informer and credential store
 	// stay within the namespace whose Role grants list/watch access. Keep the
@@ -87,10 +111,6 @@ func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverO
 		namespace = cositypes.DefaultNamespace
 	}
 
-	restConfig, err := rest.InClusterConfig()
-	if err != nil {
-		return nil, fmt.Errorf("unable to load the in-cluster config: %w", err)
-	}
 	configureKubernetesClient(restConfig, options)
 	client, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {

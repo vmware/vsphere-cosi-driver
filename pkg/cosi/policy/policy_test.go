@@ -19,6 +19,7 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -252,6 +253,75 @@ func TestBuildMergesEquivalentStatementsAndPreservesPermissions(t *testing.T) {
 			}
 			if raw != reversedRaw {
 				t.Fatalf("policy is not deterministic for input order:\nforward: %s\nreverse: %s", raw, reversedRaw)
+			}
+		})
+	}
+}
+
+// TestResourcesEncodeInTheCompactForm checks the policy encoding of a Resource: a single
+// resource is a string, several are an array, and none is null.
+func TestResourcesEncodeInTheCompactForm(t *testing.T) {
+	tests := []struct {
+		name string
+		in   resources
+		want string
+	}{
+		{name: "none", in: nil, want: `null`},
+		{name: "one", in: resources{"arn:aws:s3:::bc-1"}, want: `"arn:aws:s3:::bc-1"`},
+		{
+			name: "many",
+			in:   resources{"arn:aws:s3:::bc-1", "arn:aws:s3:::bc-2"},
+			want: `["arn:aws:s3:::bc-1","arn:aws:s3:::bc-2"]`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("json = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestResourcesDecodeEitherForm checks that a Resource is read in either form, and that
+// any other JSON type is rejected.
+func TestResourcesDecodeEitherForm(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    resources
+		wantErr bool
+	}{
+		{name: "single string", raw: `"arn:aws:s3:::bc-1"`, want: resources{"arn:aws:s3:::bc-1"}},
+		{
+			name: "array",
+			raw:  `["arn:aws:s3:::bc-1","arn:aws:s3:::bc-2"]`,
+			want: resources{"arn:aws:s3:::bc-1", "arn:aws:s3:::bc-2"},
+		},
+		{name: "number", raw: `5`, wantErr: true},
+		{name: "object", raw: `{"arn":"arn:aws:s3:::bc-1"}`, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got resources
+			err := json.Unmarshal([]byte(tc.raw), &got)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("decoded %s as %v, want an error", tc.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("decoded %s as %v, want %v", tc.raw, got, tc.want)
 			}
 		})
 	}

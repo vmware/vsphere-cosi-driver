@@ -56,25 +56,30 @@ type options struct {
 }
 
 func main() {
-	opts, err := parseOptions(os.Args[1:])
+	os.Exit(runCommand(os.Args[1:]))
+}
+
+// runCommand is main without the process exit: it returns the exit status.
+func runCommand(args []string) int {
+	opts, err := parseOptions(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return
+			return 0
 		}
 		fmt.Fprintf(os.Stderr, "invalid command-line options: %v\n", err)
-		os.Exit(2)
+		return 2
 	}
 
 	log, err := newLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "unable to create logger: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	endpoint := os.Getenv(cositypes.EnvVarEndpoint)
 	if endpoint == "" {
 		log.Errorw("COSI endpoint cannot be empty", "environment_variable", cositypes.EnvVarEndpoint)
-		os.Exit(1)
+		return 1
 	}
 
 	provisioner, err := newProvisioner(opts, log)
@@ -89,14 +94,20 @@ func main() {
 	healthListener, err := net.Listen("tcp", opts.healthProbeBindAddress)
 	if err != nil {
 		log.Errorw("unable to listen for health probes", "address", opts.healthProbeBindAddress, "error", err)
-		os.Exit(1)
+		return 1
 	}
 	cosiListener, err := listenCOSI(endpoint)
 	if err != nil {
 		log.Errorw("unable to listen for COSI requests", "endpoint", endpoint, "error", err)
-		os.Exit(1)
+		_ = healthListener.Close()
+		return 1
 	}
+	return serveDriver(ctx, log, endpoint, healthListener, cosiListener)
+}
 
+// serveDriver runs the driver on the listeners until ctx is cancelled or one of
+// the servers fails, and returns the exit status.
+func serveDriver(ctx context.Context, log *zap.SugaredLogger, endpoint string, healthListener, cosiListener net.Listener) int {
 	var health probes
 	health.ready.Store(true)
 
@@ -104,8 +115,9 @@ func main() {
 		"health_probe_address", healthListener.Addr().String())
 	if err := run(ctx, healthListener, cosiListener, &health, provisioner); err != nil {
 		log.Errorw("exiting on error", "error", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // newProvisioner builds the Provisioner from the credentials and configuration

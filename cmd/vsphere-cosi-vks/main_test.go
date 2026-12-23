@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+  "strings"
 	"testing"
 	"time"
 
@@ -180,4 +181,63 @@ func TestServeUntilCancelled(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve did not return after the context was cancelled")
 	}
+}
+
+// closeFailingListener fails Close after closing the listener it wraps.
+type closeFailingListener struct {
+	net.Listener
+}
+
+func (l closeFailingListener) Close() error {
+	_ = l.Listener.Close()
+	return errors.New("close failed")
+}
+
+func TestServeReportsFailures(t *testing.T) {
+	t.Run("a failed listener is reported before cancellation", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("unable to listen: %v", err)
+		}
+		_ = listener.Close()
+
+		var p probes
+		err = serve(context.Background(), listener, p.handler())
+		if err == nil || !strings.Contains(err.Error(), "health server stopped") {
+			t.Fatalf("serve over a closed listener = %v, want a health server stopped error", err)
+		}
+	})
+
+	t.Run("a failed shutdown is reported after cancellation", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("unable to listen: %v", err)
+		}
+		var p probes
+		p.ready.Store(true)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- serve(ctx, closeFailingListener{listener}, p.handler()) }()
+
+		// Wait until the server is accepting, so that Shutdown closes the listener.
+		client := &http.Client{Timeout: 10 * time.Second}
+		response, err := client.Get("http://" + listener.Addr().String() + readinessPath)
+		if err != nil {
+			cancel()
+			t.Fatalf("unable to reach the server: %v", err)
+		}
+		_ = response.Body.Close()
+
+		cancel()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "unable to shut down the health server") {
+				t.Fatalf("serve after cancellation = %v, want a shutdown error", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("serve did not return after the context was cancelled")
+		}
+	})
 }

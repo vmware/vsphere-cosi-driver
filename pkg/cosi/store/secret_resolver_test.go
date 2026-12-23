@@ -24,7 +24,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -212,6 +214,49 @@ func TestServiceSecretResolverRejectsInvalidReference(t *testing.T) {
 		cositypes.ParameterObjectStore: "store-a",
 	}); err == nil {
 		t.Fatal("expected invalid ObjectStore reference")
+	}
+}
+
+func TestServiceSecretResolverRequiresASecretClient(t *testing.T) {
+	if _, err := NewServiceSecretResolver(nil).Resolve(context.Background(), serviceParameters()); err == nil {
+		t.Fatal("Resolve without a Secret client succeeded")
+	}
+}
+
+// TestServiceSecretResolverRejectsOversizedNameBeforeReading checks that a reference
+// whose Secret name is too long fails as an invalid argument, without reading anything.
+func TestServiceSecretResolverRejectsOversizedNameBeforeReading(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		t.Error("the resolver read a Secret for a reference whose name is too long")
+		return true, nil, errors.New("unexpected read")
+	})
+	resolver := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace))
+
+	_, err := resolver.Resolve(context.Background(), map[string]string{
+		cositypes.ParameterObjectStore: "team/" + strings.Repeat("a", 230),
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("code = %v, want InvalidArgument: %v", status.Code(err), err)
+	}
+}
+
+// TestServiceSecretResolverReportsReadFailuresAsNeither checks that an API failure is
+// not mistaken for a missing or an incomplete credential.
+func TestServiceSecretResolverReportsReadFailuresAsNeither(t *testing.T) {
+	boom := errors.New("apiserver unavailable")
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, boom
+	})
+
+	_, err := NewServiceSecretResolver(client.CoreV1().Secrets(cositypes.DefaultNamespace)).
+		Resolve(context.Background(), serviceParameters())
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the read failure", err)
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNotReady) {
+		t.Fatalf("a read failure must not look like a missing or incomplete credential: %v", err)
 	}
 }
 
