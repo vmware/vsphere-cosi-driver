@@ -18,8 +18,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
+	"sort"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -42,7 +45,7 @@ func (s *ProvisionerServer) ensureCredential(
 
 	stored, err := s.creds.Get(ctx, user)
 	if err != nil && !store.IsNotFound(err) {
-		return nil, fail(err)
+		return nil, s.fail("read stored access credential", err)
 	}
 
 	if stored != nil {
@@ -58,43 +61,49 @@ func (s *ProvisionerServer) ensureCredential(
 					continue
 				}
 				if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
-					return nil, fail(err)
+					return nil, s.fail("delete stale access key", err)
 				}
 			}
-			// Repeat grant: keep the key, put the policy back in case someone edited it.
-			if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
-				return nil, fail(err)
+			// Repeat grant: keep the key and repair the policy only when it changed.
+			existing, err := be.GetUserPolicy(ctx, user, cositypes.AccessPolicyName)
+			if err != nil && !errors.Is(err, backend.ErrNotFound) && !errors.Is(err, backend.ErrInvalidDocument) {
+				return nil, s.fail("read access policy", err)
+			}
+			if err != nil || !samePolicy(existing, document) {
+				if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
+					return nil, s.fail("repair access policy", err)
+				}
 			}
 			return stored, nil
 		case err != nil && !errors.Is(err, backend.ErrNotFound):
-			return nil, fail(err)
+			return nil, s.fail("list access keys", err)
 		}
 		s.log.Warnw("stored key is not in the ObjectStore; issuing a replacement",
 			"user", user)
 	}
 
 	if err := be.CreateUser(ctx, user); err != nil && !errors.Is(err, backend.ErrAlreadyExists) {
-		return nil, fail(err)
+		return nil, s.fail("create access user", err)
 	}
 	if err := be.PutUserPolicy(ctx, user, cositypes.AccessPolicyName, document); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("set access policy", err)
 	}
 
 	// Nobody holds a key for this user, so any key found now is a stray from a crash
 	// between CreateAccessKey and the store, or a leftover of lost state.
 	strays, err := be.ListAccessKeys(ctx, user)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("list access keys", err)
 	}
 	for _, id := range strays {
 		if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return nil, fail(err)
+			return nil, s.fail("delete stray access key", err)
 		}
 	}
 
 	credential, err := be.CreateAccessKey(ctx, user)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("create access key", err)
 	}
 	credential.GrantFingerprint = fingerprint
 	if err := s.creds.Put(ctx, user, credential); err != nil {
@@ -102,7 +111,7 @@ func (s *ProvisionerServer) ensureCredential(
 		if delErr := be.DeleteAccessKey(ctx, user, credential.AccessKeyID); delErr != nil {
 			s.log.Warnw("unable to remove unstored access key", "user", user, "error", delErr)
 		}
-		return nil, fail(err)
+		return nil, s.fail("store access credential", err)
 	}
 	s.log.Infow("issued an access key", "user", user)
 	return &credential, nil
@@ -169,7 +178,7 @@ func (s *ProvisionerServer) DriverGenerateBucketAccessId(
 		return nil, err
 	}
 	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for access ID generation", err)
 	}
 	return &cosi.DriverGenerateBucketAccessIdResponse{AccountId: account}, nil
 }
@@ -214,19 +223,22 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	}
 	fingerprint := grantFingerprint(req, accesses)
 
-	unlock := s.locks.lock("user/" + user)
+	unlock, err := s.locks.lockContext(ctx, "user/"+user)
+	if err != nil {
+		return nil, s.fail("acquire access user lock", err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for access grant", err)
 	}
 
 	// Fail before creating anything when a bucket is missing.
 	for _, access := range accesses {
 		exists, err := be.BucketExists(ctx, access.Bucket)
 		if err != nil {
-			return nil, fail(err)
+			return nil, s.fail("check access bucket existence", err)
 		}
 		if !exists {
 			return nil, status.Errorf(codes.NotFound, "bucket %q does not exist", access.Bucket)
@@ -273,7 +285,7 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 	if req.GetAuthenticationType().GetType() != cosi.AuthenticationType_KEY {
 		return nil, invalid("authentication type %q is not supported, use Key", req.GetAuthenticationType().GetType())
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	// Validate the recorded bucket IDs, but do not re-authorize them. A policy may
@@ -282,34 +294,128 @@ func (s *ProvisionerServer) DriverRevokeBucketAccess(
 		return nil, err
 	}
 
-	unlock := s.locks.lock("user/" + user)
+	unlock, err := s.locks.lockContext(ctx, "user/"+user)
+	if err != nil {
+		return nil, s.fail("acquire access user lock", err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for access revocation", err)
 	}
 
 	keys, err := be.ListAccessKeys(ctx, user)
 	if err != nil && !errors.Is(err, backend.ErrNotFound) {
-		return nil, fail(err)
+		return nil, s.fail("list access keys for revocation", err)
 	}
 	for _, id := range keys {
 		if err := be.DeleteAccessKey(ctx, user, id); err != nil && !errors.Is(err, backend.ErrNotFound) {
-			return nil, fail(err)
+			return nil, s.fail("delete access key", err)
 		}
 	}
 	// The user goes last. Many IAM implementations refuse DeleteUser while keys or
 	// policies remain, and this order is safe either way.
 	if err := be.DeleteUserPolicy(ctx, user, cositypes.AccessPolicyName); err != nil && !errors.Is(err, backend.ErrNotFound) {
-		return nil, fail(err)
+		return nil, s.fail("delete access policy", err)
 	}
 	if err := be.DeleteUser(ctx, user); err != nil && !errors.Is(err, backend.ErrNotFound) {
-		return nil, fail(err)
+		return nil, s.fail("delete access user", err)
 	}
 	if err := s.creds.Delete(ctx, user); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("delete stored access credential", err)
 	}
 	s.log.Infow("revoked bucket access", "user", user)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil
+}
+
+// samePolicy compares two policy documents by meaning: whitespace, key order,
+// action order and string-versus-list Resource differences are ignored, so a
+// normalized document from the object store does not cause needless rewrites.
+func samePolicy(a, b string) bool {
+	x, okA := normalizePolicy(a)
+	y, okB := normalizePolicy(b)
+	if !okA || !okB {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+type policyStatement struct {
+	Sid      string   `json:"Sid"`
+	Effect   string   `json:"Effect"`
+	Action   []string `json:"Action"`
+	Resource []string `json:"Resource"`
+}
+
+func normalizePolicy(raw string) ([]policyStatement, bool) {
+	var doc struct {
+		Statement []json.RawMessage `json:"Statement"`
+	}
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return nil, false
+	}
+	if doc.Statement == nil {
+		return nil, false
+	}
+	normalized := make([]policyStatement, 0, len(doc.Statement))
+	for _, rawStatement := range doc.Statement {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rawStatement, &fields); err != nil {
+			return nil, false
+		}
+		for field := range fields {
+			switch field {
+			case "Sid", "Effect", "Action", "Resource":
+			default:
+				return nil, false
+			}
+		}
+		if len(fields) != 4 {
+			return nil, false
+		}
+
+		var statement struct {
+			Sid      string `json:"Sid"`
+			Effect   string `json:"Effect"`
+			Action   any    `json:"Action"`
+			Resource any    `json:"Resource"`
+		}
+		if err := json.Unmarshal(rawStatement, &statement); err != nil {
+			return nil, false
+		}
+		action, ok := sortedStrings(statement.Action)
+		if !ok {
+			return nil, false
+		}
+		resource, ok := sortedStrings(statement.Resource)
+		if !ok {
+			return nil, false
+		}
+		normalized = append(normalized, policyStatement{
+			Sid: statement.Sid, Effect: statement.Effect, Action: action, Resource: resource,
+		})
+	}
+	sort.Slice(normalized, func(i, j int) bool { return normalized[i].Sid < normalized[j].Sid })
+	return normalized, true
+}
+
+func sortedStrings(v any) ([]string, bool) {
+	var out []string
+	switch t := v.(type) {
+	case string:
+		out = []string{t}
+	case []any:
+		for _, e := range t {
+			str, ok := e.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, str)
+		}
+	default:
+		return nil, false
+	}
+	sort.Strings(out)
+	return out, true
 }

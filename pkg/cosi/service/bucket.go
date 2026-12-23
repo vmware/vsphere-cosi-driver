@@ -48,7 +48,7 @@ func (s *ProvisionerServer) DriverGenerateBucketId(
 		return nil, err
 	}
 	if _, err := s.backends.ForObjectStore(ctx, req.GetParameters()); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket ID generation", err)
 	}
 	return &cosi.DriverGenerateBucketIdResponse{BucketId: req.GetName()}, nil
 }
@@ -73,15 +73,18 @@ func (s *ProvisionerServer) DriverCreateBucket(
 		return nil, err
 	}
 
-	unlock := s.locks.lock("bucket/" + bucket)
+	unlock, err := s.locks.lockContext(ctx, "bucket/"+bucket)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket creation", err)
 	}
 	if err := be.CreateBucket(ctx, bucket); err != nil {
-		return nil, fail(err)
+		return nil, s.fail("create bucket", err)
 	}
 	s.log.Infow("bucket is ready", "bucket", bucket)
 	return &cosi.DriverCreateBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil
@@ -92,7 +95,7 @@ func (s *ProvisionerServer) DriverCreateBucket(
 // Dynamic bucket authorization is enforced during Generate/Create/Grant, while
 // static buckets have no COSI Bucket object to authorize against.
 //
-// TODO: Validate the wildcard s3:ListBucket permission against VBOSS and narrow
+// TODO: Validate the wildcard s3:ListBucket permission against the object store and narrow
 // it if static-bucket existence can be checked without exposing every bucket.
 func (s *ProvisionerServer) DriverGetBucket(
 	ctx context.Context,
@@ -103,7 +106,7 @@ func (s *ProvisionerServer) DriverGetBucket(
 	if err := validateBucketName(bucket); err != nil {
 		return nil, err
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	if err := validateProtocols(req.GetProtocols()); err != nil {
@@ -111,11 +114,11 @@ func (s *ProvisionerServer) DriverGetBucket(
 	}
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket lookup", err)
 	}
 	exists, err := be.BucketExists(ctx, bucket)
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("check bucket existence", err)
 	}
 	if !exists {
 		return nil, status.Errorf(codes.NotFound, "bucket %q does not exist", bucket)
@@ -134,21 +137,22 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	if err := validateManagedBucket(bucket); err != nil {
 		return nil, err
 	}
-	if err := validateAccessClassParameters(req.GetParameters()); err != nil {
+	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
-	// Delete is destructive, so it remains restricted to a COSI Bucket even
-	// though DriverGetBucket supports arbitrary pre-existing bucket names.
-	if err := s.authorizeBucket(ctx, bucket, req.GetParameters()); err != nil {
-		return nil, err
-	}
+	// Cleanup validates the managed bucket ID and store reference, but does not
+	// re-authorize through ObjectStoreAccessPolicy. That policy may be gone or
+	// narrowed while the bucket is being deleted.
 
-	unlock := s.locks.lock("bucket/" + bucket)
+	unlock, err := s.locks.lockContext(ctx, "bucket/"+bucket)
+	if err != nil {
+		return nil, fail(err)
+	}
 	defer unlock()
 
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
-		return nil, fail(err)
+		return nil, s.fail("select backend for bucket deletion", err)
 	}
 
 	err = be.DeleteBucket(ctx, bucket)
@@ -160,6 +164,6 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"bucket %q is not empty, and the driver never deletes objects: empty it first", bucket)
 	default:
-		return nil, fail(err)
+		return nil, s.fail("delete bucket", err)
 	}
 }

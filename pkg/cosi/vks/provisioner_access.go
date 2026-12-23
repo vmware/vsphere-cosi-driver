@@ -139,9 +139,14 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket access")
 	}
-	if err := p.supervisor.CreateBucketAccess(ctx, pvAccess); err != nil && !apierrors.IsAlreadyExists(err) {
-		p.log.Errorw("unable to create the Supervisor bucket access", "access", pvAccess.Name, "error", err)
-		return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket access")
+	if err := p.supervisor.CreateBucketAccess(ctx, pvAccess); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			p.log.Errorw("unable to create the Supervisor bucket access", "access", pvAccess.Name, "error", err)
+			return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket access")
+		}
+		if err := p.checkExistingAccess(ctx, pvAccess); err != nil {
+			return nil, err
+		}
 	}
 	creds, err := p.supervisorCredentials(ctx, pvAccess)
 	if err != nil {
@@ -158,8 +163,38 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	}, nil
 }
 
-// DriverRevokeBucketAccess deletes the Supervisor BucketAccess. An access that
-// is already gone is success.
+// checkExistingAccess returns nil if the Supervisor access that already has the
+// name of want was made for the same claim, modes, class and protocol, and
+// AlreadyExists if it was made for something else, so that the credentials of
+// another grant are never returned.
+func (p *Provisioner) checkExistingAccess(ctx context.Context, want *cosiv1alpha2.BucketAccess) error {
+	have, err := p.supervisor.GetBucketAccess(ctx, want.Name)
+	if apierrors.IsNotFound(err) {
+		return status.Error(codes.Unavailable, "the Supervisor bucket access was deleted")
+	}
+	if err != nil {
+		return status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
+	}
+	if !sameAccessRequest(have.Spec, want.Spec) {
+		return status.Error(codes.AlreadyExists, "the Supervisor bucket access exists with a different claim, modes, class or protocol")
+	}
+	return nil
+}
+
+// sameAccessRequest reports whether two Supervisor access specs ask for the
+// same grant. want holds exactly one claim, as pvBucketAccess builds it.
+func sameAccessRequest(have, want cosiv1alpha2.BucketAccessSpec) bool {
+	return have.BucketAccessClassName == want.BucketAccessClassName &&
+		have.Protocol == want.Protocol &&
+		len(have.BucketClaims) == 1 &&
+		have.BucketClaims[0].BucketClaimName == want.BucketClaims[0].BucketClaimName &&
+		have.BucketClaims[0].AccessModes == want.BucketClaims[0].AccessModes
+}
+
+// DriverRevokeBucketAccess deletes the Supervisor BucketAccess. It returns
+// Unavailable until the access is gone, so the sidecar does not report the
+// grant revoked while the Supervisor still holds the credentials. An access
+// that is already gone is success.
 func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 	req *cosi.DriverRevokeBucketAccessRequest) (*cosi.DriverRevokeBucketAccessResponse, error) {
 	uid, err := accessUID(req.GetAccountId())
@@ -174,6 +209,13 @@ func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 		p.log.Errorw("unable to delete the Supervisor bucket access", "access", accessName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket access")
 	}
+	_, err = p.supervisor.GetBucketAccess(ctx, accessName)
+	if err == nil {
+		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is still being deleted")
+	}
+	if !apierrors.IsNotFound(err) {
+		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
+	}
 	p.log.Infow("bucket access is revoked", "access", accessName)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil
 }
@@ -187,8 +229,7 @@ func (p *Provisioner) supervisorCredentials(ctx context.Context,
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
 	}
 	if supervisorAccess.Status.Error != nil {
-		p.log.Warnw("the Supervisor bucket access reports an error", "access", pvAccess.Name)
-		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access reports an error")
+		return nil, p.supervisorError("bucket access", pvAccess.Name, supervisorAccess.Status.Error)
 	}
 	if !provisioned(supervisorAccess.Status.Conditions, supervisorAccess.Status.ReadyToUse) {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is not ready")

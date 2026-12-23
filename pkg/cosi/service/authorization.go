@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -84,6 +85,11 @@ func (a *bucketClaimAuthorizer) Authorize(
 		return status.Errorf(codes.InvalidArgument,
 			"COSI Bucket %q selects ObjectStore %q, request selects %q",
 			bucketID, classParameters[cositypes.ParameterObjectStore], requestParameters[cositypes.ParameterObjectStore])
+	}
+	if classProject, requestProject := strings.TrimSpace(classParameters[cositypes.ParameterProject]),
+		strings.TrimSpace(requestParameters[cositypes.ParameterProject]); classProject != requestProject {
+		return status.Errorf(codes.InvalidArgument,
+			"COSI Bucket %q selects project %q, request selects %q", bucketID, classProject, requestProject)
 	}
 
 	claimRef, found, err := unstructured.NestedStringMap(bucket.Object, "spec", "bucketClaimRef")

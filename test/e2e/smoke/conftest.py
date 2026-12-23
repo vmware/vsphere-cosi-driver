@@ -1,6 +1,8 @@
 """Reusable Supervisor fixtures for the COSI smoke scenarios."""
 
 import base64
+import datetime
+import hashlib
 import json
 import os
 import shlex
@@ -33,6 +35,7 @@ REGION = "us-east-1"
 BOOTSTRAP_POD_DEADLINE_SECONDS = 24 * 60 * 60
 CONSUMER_USER_ID = 65534
 ADMIN_MODULE_PATH = Path(__file__).with_name("cosi_admin.py")
+SERVICE_SECRET_HASH_LENGTH = 12
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,12 @@ class PodExecResult:
     stdout: str
     stderr: str
     returncode: Any
+
+
+def _service_secret_name(namespace, name):
+    """The collision-safe Secret name the driver reads (see store/secret_resolver.go)."""
+    digest = hashlib.sha256(f"{namespace}/{name}".encode()).hexdigest()
+    return f"{SERVICE_SECRET_PREFIX}{namespace}-{name}-{digest[:SERVICE_SECRET_HASH_LENGTH]}"
 
 
 def _env_int(name, default):
@@ -528,13 +537,21 @@ def smoke(cfg, request):
             "--target-namespace must differ from --objectstore-namespace; "
             "the smoke test uses a separate claim namespace"
         )
+    system_namespace = (
+        request.config.getoption("--system-namespace")
+        or os.environ.get("COSI_SYSTEM_NAMESPACE")
+    )
+    if not system_namespace:
+        raise pytest.UsageError(
+            "--system-namespace or COSI_SYSTEM_NAMESPACE is required for Supervisor smoke tests"
+        )
     return SmokeConfig(
-        system_namespace=os.environ.get("COSI_SYSTEM_NAMESPACE", "vmware-system-cosi"),
+        system_namespace=system_namespace,
         target_namespace=target_namespace,
         objectstore_name=objectstore_name,
         objectstore_namespace=objectstore_namespace,
         objectstore_ref=f"{objectstore_namespace}/{objectstore_name}",
-        service_secret=f"svc-cosi-{objectstore_namespace}-{objectstore_name}",
+        service_secret=_service_secret_name(objectstore_namespace, objectstore_name),
         driver_name=cfg.driver.name,
         consumer_image=os.environ.get("COSI_CONSUMER_IMAGE", "amazon/aws-cli:2.27.41"),
         bootstrap_image=os.environ.get("COSI_BOOTSTRAP_IMAGE", "python:3.12-slim"),
@@ -978,3 +995,29 @@ def consumer_pod(core_v1, smoke, target_namespace, bucket_access):
             if exc.status != 404:
                 raise
         _wait_pod_deleted(core_v1, name, target_namespace, smoke.timeout)
+
+
+# --- the handle the BucketAccess, BucketClaim and OSAP tests share ---
+
+SESSION_START = datetime.datetime.now(datetime.timezone.utc)  # fixtures of this run are newer
+
+
+@pytest.fixture(scope="session")
+def env(custom_objects, core_v1, apps_v1, smoke, target_namespace, bucket_class, bucket_access_class):
+    """What a test needs to create COSI objects and run S3 probes in the target namespace."""
+    # imported here: smoke.support re-exports helpers from this module
+    from smoke.support.environment import Env
+    from smoke.support.sweep import sweep_leftovers
+    from smoke.support.workload import close_probe_runner
+
+    handle = Env(
+        custom_objects=custom_objects, core_v1=core_v1, apps_v1=apps_v1, smoke=smoke,
+        namespace=target_namespace,
+        bucket_class=bucket_class["metadata"]["name"],
+        access_class=bucket_access_class["metadata"]["name"],
+    )
+    removed = sweep_leftovers(handle, SESSION_START)  # a killed run leaves objects that would block bucket deletion
+    if removed:
+        print(f"swept {len(removed)} leftover objects from an earlier run: {removed}")
+    yield handle
+    close_probe_runner(handle)

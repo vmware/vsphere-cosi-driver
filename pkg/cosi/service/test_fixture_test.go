@@ -59,8 +59,9 @@ type fakeBackend struct {
 	// probeBad is how many probes fail with ErrBadCredentials before the key is accepted.
 	probeBad int
 	// probeErr, when set, is returned by every probe.
-	probeErr error
-	probes   int
+	probeErr   error
+	probes     int
+	policyGets int
 }
 
 type fakeUser struct {
@@ -135,6 +136,14 @@ func (f *fakeBackend) DeleteUser(_ context.Context, user string) error {
 	}
 	delete(f.users, user)
 	return nil
+}
+
+func (f *fakeBackend) GetUserPolicy(_ context.Context, user, _ string) (string, error) {
+	f.policyGets++
+	if f.users[user] == nil || f.users[user].policy == "" {
+		return "", backend.ErrNotFound
+	}
+	return f.users[user].policy, nil
 }
 
 func (f *fakeBackend) PutUserPolicy(_ context.Context, user, _, document string) error {

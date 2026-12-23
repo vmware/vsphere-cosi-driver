@@ -18,6 +18,7 @@ package vks
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"go.uber.org/zap"
@@ -25,12 +26,14 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
@@ -69,6 +72,10 @@ func claimWithUID(uid types.UID) *cosiv1alpha2.BucketClaim {
 func readyPVClaim() *cosiv1alpha2.BucketClaim {
 	return &cosiv1alpha2.BucketClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: testPVClaimName, Namespace: testHostingNS},
+		Spec: cosiv1alpha2.BucketClaimSpec{
+			BucketClassName: "class",
+			Protocols:       []cosiv1alpha2.ObjectProtocol{cosiv1alpha2.ObjectProtocolS3},
+		},
 		Status: cosiv1alpha2.BucketClaimStatus{
 			ReadyToUse:      ptr.To(true),
 			BoundBucketName: testSupBucket,
@@ -328,6 +335,115 @@ func TestDriverDeleteBucket(t *testing.T) {
 	}
 	_, err = f.p.DriverDeleteBucket(ctx, &cosi.DriverDeleteBucketRequest{BucketId: "other"})
 	wantCode(t, err, codes.InvalidArgument)
+}
+
+func TestSupervisorError(t *testing.T) {
+	long := strings.Repeat("é", maxSupervisorMessage+10)
+	tests := []struct {
+		name    string
+		message *string
+		want    string
+	}{
+		{"passes the message on", ptr.To("no access policy for the object store"),
+			"the Supervisor bucket claim reports an error: no access policy for the object store"},
+		{"has no message", nil, "the Supervisor bucket claim reports an error"},
+		{"has an empty message", ptr.To(""), "the Supervisor bucket claim reports an error"},
+		{"cuts a long message at a character", ptr.To(long),
+			"the Supervisor bucket claim reports an error: " + strings.Repeat("é", maxSupervisorMessage) + "..."},
+	}
+	f := newFixture(t, nil, nil)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := f.p.supervisorError("bucket claim", testPVClaimName, &cosiv1alpha2.TimestampedError{Message: tc.message})
+			wantCode(t, err, codes.Unavailable)
+			if got := status.Convert(err).Message(); got != tc.want {
+				t.Fatalf("message = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDriverCreateBucketRejectsAClaimMadeForAnotherRequest(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*cosiv1alpha2.BucketClaim)
+	}{
+		{"another class", func(c *cosiv1alpha2.BucketClaim) { c.Spec.BucketClassName = "other" }},
+		{"other protocols", func(c *cosiv1alpha2.BucketClaim) { c.Spec.Protocols = nil }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := readyPVClaim()
+			tc.change(existing)
+			f := newFixture(t, []client.Object{guestBucket(testGuestUID), claimWithUID(testGuestUID)},
+				[]client.Object{existing, supervisorBucket(s3Info)})
+
+			resp, err := f.p.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: testBucketID})
+			wantCode(t, err, codes.AlreadyExists)
+			if resp != nil {
+				t.Fatalf("the bucket of another request was returned: %v", resp)
+			}
+		})
+	}
+}
+
+func TestDriverCreateBucketRetriesWhenTheExistingClaimIsGone(t *testing.T) {
+	build := func(objs ...client.Object) *fake.ClientBuilder {
+		return fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(objs...)
+	}
+	supervisor := build().WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "bucketclaims"}, obj.GetName())
+		},
+	}).Build()
+	p, err := NewProvisioner(
+		NewGuestClient(build(guestBucket(testGuestUID), claimWithUID(testGuestUID)).Build()),
+		ctrlSupervisor{c: supervisor, namespace: testHostingNS},
+		config.ClusterIdentity{Namespace: testHostingNS, UID: testClusterUID},
+		zap.NewNop().Sugar(),
+	)
+	if err != nil {
+		t.Fatalf("NewProvisioner: %v", err)
+	}
+
+	_, err = p.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: testBucketID})
+	wantCode(t, err, codes.Unavailable)
+}
+
+func TestDriverGetBucketShowsTheSupervisorError(t *testing.T) {
+	failed := readyPVClaim()
+	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("no access policy for the object store")}
+	f := newFixture(t, nil, []client.Object{failed, supervisorBucket(s3Info)})
+
+	_, err := f.p.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{BucketId: testBucketID})
+	wantCode(t, err, codes.Unavailable)
+	if got := status.Convert(err).Message(); !strings.Contains(got, "no access policy for the object store") {
+		t.Fatalf("message %q does not carry the Supervisor error", got)
+	}
+}
+
+func TestDriverDeleteBucketWaitsForTheClaimToBeGone(t *testing.T) {
+	ctx := context.Background()
+	held := readyPVClaim()
+	held.Finalizers = []string{"test/hold"}
+	f := newFixture(t, nil, []client.Object{held})
+	req := &cosi.DriverDeleteBucketRequest{BucketId: testBucketID}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testPVClaimName}
+
+	_, err := f.p.DriverDeleteBucket(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+	got := &cosiv1alpha2.BucketClaim{}
+	if err := f.supervisor.Get(ctx, key, got); err != nil || got.DeletionTimestamp.IsZero() {
+		t.Fatalf("the claim should be deleting, got err=%v deletionTimestamp=%v", err, got.DeletionTimestamp)
+	}
+
+	got.Finalizers = nil
+	if err := f.supervisor.Update(ctx, got); err != nil {
+		t.Fatalf("release the claim: %v", err)
+	}
+	if _, err := f.p.DriverDeleteBucket(ctx, req); err != nil {
+		t.Fatalf("delete once the claim is gone: %v", err)
+	}
 }
 
 func TestS3BucketInfoAddressingStyle(t *testing.T) {

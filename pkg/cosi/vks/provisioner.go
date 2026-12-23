@@ -19,6 +19,7 @@ package vks
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"go.uber.org/zap"
@@ -26,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
@@ -99,9 +101,14 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket claim")
 	}
-	if err := p.supervisor.CreateBucketClaim(ctx, pvClaim); err != nil && !apierrors.IsAlreadyExists(err) {
-		p.log.Errorw("unable to create the Supervisor bucket claim", "claim", pvClaim.Name, "error", err)
-		return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket claim")
+	if err := p.supervisor.CreateBucketClaim(ctx, pvClaim); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			p.log.Errorw("unable to create the Supervisor bucket claim", "claim", pvClaim.Name, "error", err)
+			return nil, status.Error(codes.Unavailable, "unable to create the Supervisor bucket claim")
+		}
+		if err := p.checkExistingClaim(ctx, pvClaim); err != nil {
+			return nil, err
+		}
 	}
 	info, err := p.supervisorBucketInfo(ctx, pvClaim.Name)
 	if err != nil {
@@ -109,6 +116,23 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 	}
 	p.log.Infow("bucket is ready", "claim", pvClaim.Name)
 	return &cosi.DriverCreateBucketResponse{BucketInfo: info}, nil
+}
+
+// checkExistingClaim returns nil if the Supervisor claim that already has the
+// name of want was made for the same class and protocols, and AlreadyExists if
+// it was made for something else.
+func (p *Provisioner) checkExistingClaim(ctx context.Context, want *cosiv1alpha2.BucketClaim) error {
+	have, err := p.supervisor.GetBucketClaim(ctx, want.Name)
+	if apierrors.IsNotFound(err) {
+		return status.Error(codes.Unavailable, "the Supervisor bucket claim was deleted")
+	}
+	if err != nil {
+		return status.Error(codes.Unavailable, "unable to read the Supervisor bucket claim")
+	}
+	if have.Spec.BucketClassName != want.Spec.BucketClassName || !slices.Equal(have.Spec.Protocols, want.Spec.Protocols) {
+		return status.Error(codes.AlreadyExists, "the Supervisor bucket claim exists with a different class or protocols")
+	}
+	return nil
 }
 
 // DriverGetBucket returns the information of a bucket that already exists.
@@ -125,8 +149,9 @@ func (p *Provisioner) DriverGetBucket(ctx context.Context,
 	return &cosi.DriverGetBucketResponse{BucketInfo: info}, nil
 }
 
-// DriverDeleteBucket deletes the Supervisor claim. A claim that is already gone
-// is success.
+// DriverDeleteBucket deletes the Supervisor claim. It returns Unavailable until
+// the claim is gone, so the sidecar keeps the guest Bucket while the Supervisor
+// still holds the bucket behind it. A claim that is already gone is success.
 func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 	req *cosi.DriverDeleteBucketRequest) (*cosi.DriverDeleteBucketResponse, error) {
 	claimName, err := p.supervisorClaimName(req.GetBucketId())
@@ -136,6 +161,13 @@ func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 	if err := p.supervisor.DeleteBucketClaim(ctx, claimName); err != nil && !apierrors.IsNotFound(err) {
 		p.log.Errorw("unable to delete the Supervisor bucket claim", "claim", claimName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket claim")
+	}
+	_, err = p.supervisor.GetBucketClaim(ctx, claimName)
+	if err == nil {
+		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim is still being deleted")
+	}
+	if !apierrors.IsNotFound(err) {
+		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket claim")
 	}
 	p.log.Infow("bucket is deleted", "claim", claimName)
 	return &cosi.DriverDeleteBucketResponse{}, nil
@@ -193,8 +225,7 @@ func (p *Provisioner) supervisorBucketInfo(ctx context.Context, claimName string
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket claim")
 	}
 	if claim.Status.Error != nil {
-		p.log.Warnw("the Supervisor bucket claim reports an error", "claim", claimName)
-		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim reports an error")
+		return nil, p.supervisorError("bucket claim", claimName, claim.Status.Error)
 	}
 	if !provisioned(claim.Status.Conditions, claim.Status.ReadyToUse) || claim.Status.BoundBucketName == "" {
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim is not ready")
@@ -204,6 +235,27 @@ func (p *Provisioner) supervisorBucketInfo(ctx context.Context, claimName string
 		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket")
 	}
 	return toRPCBucketInfo(bucket)
+}
+
+// maxSupervisorMessage is the most characters of a Supervisor error message
+// that are passed on.
+const maxSupervisorMessage = 512
+
+// supervisorError returns the error for a Supervisor object, named name, whose
+// status reports failure. Its message goes to the guest object so that the
+// cause is visible there. The code stays Unavailable because the Supervisor
+// controller clears the error when the object recovers, so the sidecar must
+// keep retrying.
+func (p *Provisioner) supervisorError(kind, name string, failure *cosiv1alpha2.TimestampedError) error {
+	message := ptr.Deref(failure.Message, "")
+	if runes := []rune(message); len(runes) > maxSupervisorMessage {
+		message = string(runes[:maxSupervisorMessage]) + "..."
+	}
+	p.log.Warnw("the Supervisor "+kind+" reports an error", "name", name, "message", message)
+	if message == "" {
+		return status.Error(codes.Unavailable, "the Supervisor "+kind+" reports an error")
+	}
+	return status.Error(codes.Unavailable, "the Supervisor "+kind+" reports an error: "+message)
 }
 
 // toRPCBucketInfo maps the bucket information the Supervisor sidecar published
