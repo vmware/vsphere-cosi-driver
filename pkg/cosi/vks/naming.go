@@ -31,8 +31,8 @@ import (
 )
 
 const (
-	// The cluster-uid label key scopes pvCOSI's Supervisor cache. Change it only by expand-contract: a
-	// direct rename hides existing copies from pvCOSI after an upgrade.
+	// The labels and the annotation record which guest cluster, namespace and object a copy belongs to,
+	// for the Supervisor administrator. Change the cluster-uid key only by expand-contract.
 	labelClusterUID     = "cosi.vsphere.vmware.com/cluster-uid"
 	labelGuestNamespace = "cosi.vsphere.vmware.com/guest-namespace"
 	annotationGuestName = "cosi.vsphere.vmware.com/guest-name"
@@ -56,10 +56,8 @@ func newPVNamer(cluster config.ClusterIdentity) (pvNamer, error) {
 	return pvNamer{cluster: cluster}, nil
 }
 
-// name returns the pv object name for a guest object. The 73-character result is
-// within the 253-character limit for object names.
-//
-// Warning: changing the format orphans existing pv CRs and their buckets.
+// name returns the Supervisor object name for a guest object. Changing the format
+// orphans existing copies and their buckets.
 func (n pvNamer) name(guestUID types.UID) (string, error) {
 	// A zero-value namer would otherwise produce a name with no cluster UID.
 	if err := validateUID("cluster UID", n.cluster.UID); err != nil {
@@ -71,11 +69,9 @@ func (n pvNamer) name(guestUID types.UID) (string, error) {
 	return string(n.cluster.UID) + "-" + string(guestUID), nil
 }
 
-// objectMeta returns the metadata for guest's pv copy in the hosting namespace.
-// The copy has no owner references: a copied guest owner reference would name
-// a UID the Supervisor does not have, and its garbage collector would delete
-// the copy. The guest name goes in an annotation because it can exceed the
-// 63-character label value limit.
+// objectMeta returns the metadata for guest's copy in the hosting namespace. It
+// sets no owner references, and records the guest name as an annotation because
+// it can exceed the label value limit.
 func (n pvNamer) objectMeta(guest metav1.Object) (metav1.ObjectMeta, error) {
 	if isNilObject(guest) {
 		return metav1.ObjectMeta{}, errors.New("guest object must not be nil")
@@ -95,8 +91,7 @@ func (n pvNamer) objectMeta(guest metav1.Object) (metav1.ObjectMeta, error) {
 	}, nil
 }
 
-// isNilObject reports whether obj is a nil interface or wraps a nil pointer,
-// which a plain nil comparison misses.
+// isNilObject reports whether obj is nil or wraps a nil pointer.
 func isNilObject(obj metav1.Object) bool {
 	if obj == nil {
 		return true
@@ -105,8 +100,7 @@ func isNilObject(obj metav1.Object) bool {
 	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
-// validateUID returns an error naming field unless uid is a lowercase canonical
-// UUID, the form the API server assigns to every object.
+// validateUID returns an error naming field unless uid is a lowercase canonical UUID.
 func validateUID(field string, uid types.UID) error {
 	if !canonicalUID.MatchString(string(uid)) {
 		return fmt.Errorf("%s %q is not a lowercase canonical UUID", field, uid)

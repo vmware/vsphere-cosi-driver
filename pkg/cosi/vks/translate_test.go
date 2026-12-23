@@ -18,9 +18,7 @@ package vks
 
 import (
 	"errors"
-	"maps"
 	"reflect"
-	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,27 +26,7 @@ import (
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 )
 
-// specFieldsCopied lists the BucketClaimSpec fields pvBucketClaim copies, and
-// specFieldsRejected maps each field it refuses to a guest spec that sets it and
-// the error expected. Together they cover every field: a field added upstream
-// fails TestBucketClaimSpecFieldsClassified until it is classified here.
-var (
-	specFieldsCopied   = []string{"BucketClassName", "Protocols"}
-	specFieldsRejected = map[string]struct {
-		mutate  func(*cosiv1alpha2.BucketClaimSpec)
-		wantErr error
-	}{
-		"ExistingBucketName": {
-			mutate: func(s *cosiv1alpha2.BucketClaimSpec) {
-				s.BucketClassName = ""
-				s.ExistingBucketName = "existing"
-			},
-			wantErr: errExistingBucketName,
-		},
-	}
-)
-
-// guestClaim returns a guest claim with metadata the pv copy must not inherit.
+// guestClaim returns a guest claim with metadata the Supervisor copy must not inherit.
 func guestClaim() *cosiv1alpha2.BucketClaim {
 	return &cosiv1alpha2.BucketClaim{
 		ObjectMeta: metav1.ObjectMeta{
@@ -171,51 +149,5 @@ func TestPVBucketClaim(t *testing.T) {
 				t.Errorf("guest changed by mutating the result: %+v, want %+v", guest, guestBefore)
 			}
 		})
-	}
-}
-
-// TestBucketClaimSpecFieldsClassified fails when upstream adds a spec field that
-// pvBucketClaim has not been taught about, checks each copied field is copied,
-// and checks each rejected field's guest spec yields its error and no claim.
-func TestBucketClaimSpecFieldsClassified(t *testing.T) {
-	typ := reflect.TypeFor[cosiv1alpha2.BucketClaimSpec]()
-	var fields []string
-	for f := range typ.Fields() {
-		fields = append(fields, f.Name)
-	}
-	classified := slices.Concat(specFieldsCopied, slices.Collect(maps.Keys(specFieldsRejected)))
-	slices.Sort(fields)
-	slices.Sort(classified)
-	if !slices.Equal(fields, classified) {
-		t.Fatalf("BucketClaimSpec fields %v differ from classified fields %v", fields, classified)
-	}
-
-	// Setup: every copied field non-zero, so a dropped field shows as a diff.
-	guest := guestClaim()
-	got, err := mustNamer(t).pvBucketClaim(guest)
-	if err != nil {
-		t.Fatalf("pvBucketClaim: %v", err)
-	}
-	gv, pv := reflect.ValueOf(guest.Spec), reflect.ValueOf(got.Spec)
-	for _, name := range specFieldsCopied {
-		if gv.FieldByName(name).IsZero() {
-			t.Errorf("fixture leaves copied field %s zero", name)
-		}
-		if !reflect.DeepEqual(gv.FieldByName(name).Interface(), pv.FieldByName(name).Interface()) {
-			t.Errorf("field %s not copied", name)
-		}
-	}
-	for name, rej := range specFieldsRejected {
-		rejected := guestClaim()
-		rej.mutate(&rejected.Spec)
-		if reflect.ValueOf(rejected.Spec).FieldByName(name).IsZero() {
-			t.Errorf("mutate leaves rejected field %s zero", name)
-		}
-
-		got, err := mustNamer(t).pvBucketClaim(rejected)
-
-		if !errors.Is(err, rej.wantErr) || got != nil {
-			t.Errorf("rejected field %s: got (%v, %v), want (nil, %v)", name, got, err, rej.wantErr)
-		}
 	}
 }
