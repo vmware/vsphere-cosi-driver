@@ -292,6 +292,30 @@ func TestDriverRevokeBucketAccess(t *testing.T) {
 	wantCode(t, err, codes.InvalidArgument)
 }
 
+func TestDriverRevokeBucketAccessWaitsForTheAccessToBeGone(t *testing.T) {
+	ctx := context.Background()
+	held := pvAccess(true)
+	held.Finalizers = []string{"test/hold"}
+	f := newFixture(t, nil, []client.Object{held})
+	req := &cosi.DriverRevokeBucketAccessRequest{AccountId: testAccountID}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testPVAccessName}
+
+	_, err := f.p.DriverRevokeBucketAccess(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+	got := &cosiv1alpha2.BucketAccess{}
+	if err := f.supervisor.Get(ctx, key, got); err != nil || got.DeletionTimestamp.IsZero() {
+		t.Fatalf("the access should be deleting, got err=%v deletionTimestamp=%v", err, got.DeletionTimestamp)
+	}
+
+	got.Finalizers = nil
+	if err := f.supervisor.Update(ctx, got); err != nil {
+		t.Fatalf("release the access: %v", err)
+	}
+	if _, err := f.p.DriverRevokeBucketAccess(ctx, req); err != nil {
+		t.Fatalf("revoke once the access is gone: %v", err)
+	}
+}
+
 func TestApiAccessMode(t *testing.T) {
 	tests := []struct {
 		in   cosi.AccessMode_Mode

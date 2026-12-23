@@ -125,8 +125,9 @@ func (p *Provisioner) DriverGetBucket(ctx context.Context,
 	return &cosi.DriverGetBucketResponse{BucketInfo: info}, nil
 }
 
-// DriverDeleteBucket deletes the Supervisor claim. A claim that is already gone
-// is success.
+// DriverDeleteBucket deletes the Supervisor claim. It returns Unavailable until
+// the claim is gone, so the sidecar keeps the guest Bucket while the Supervisor
+// still holds the bucket behind it. A claim that is already gone is success.
 func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 	req *cosi.DriverDeleteBucketRequest) (*cosi.DriverDeleteBucketResponse, error) {
 	claimName, err := p.supervisorClaimName(req.GetBucketId())
@@ -136,6 +137,13 @@ func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 	if err := p.supervisor.DeleteBucketClaim(ctx, claimName); err != nil && !apierrors.IsNotFound(err) {
 		p.log.Errorw("unable to delete the Supervisor bucket claim", "claim", claimName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket claim")
+	}
+	_, err = p.supervisor.GetBucketClaim(ctx, claimName)
+	if err == nil {
+		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim is still being deleted")
+	}
+	if !apierrors.IsNotFound(err) {
+		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket claim")
 	}
 	p.log.Infow("bucket is deleted", "claim", claimName)
 	return &cosi.DriverDeleteBucketResponse{}, nil

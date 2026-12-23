@@ -158,8 +158,10 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	}, nil
 }
 
-// DriverRevokeBucketAccess deletes the Supervisor BucketAccess. An access that
-// is already gone is success.
+// DriverRevokeBucketAccess deletes the Supervisor BucketAccess. It returns
+// Unavailable until the access is gone, so the sidecar does not report the
+// grant revoked while the Supervisor still holds the credentials. An access
+// that is already gone is success.
 func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 	req *cosi.DriverRevokeBucketAccessRequest) (*cosi.DriverRevokeBucketAccessResponse, error) {
 	uid, err := accessUID(req.GetAccountId())
@@ -173,6 +175,13 @@ func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 	if err := p.supervisor.DeleteBucketAccess(ctx, accessName); err != nil && !apierrors.IsNotFound(err) {
 		p.log.Errorw("unable to delete the Supervisor bucket access", "access", accessName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket access")
+	}
+	_, err = p.supervisor.GetBucketAccess(ctx, accessName)
+	if err == nil {
+		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is still being deleted")
+	}
+	if !apierrors.IsNotFound(err) {
+		return nil, status.Error(codes.Unavailable, "unable to read the Supervisor bucket access")
 	}
 	p.log.Infow("bucket access is revoked", "access", accessName)
 	return &cosi.DriverRevokeBucketAccessResponse{}, nil

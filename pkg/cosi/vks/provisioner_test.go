@@ -330,6 +330,30 @@ func TestDriverDeleteBucket(t *testing.T) {
 	wantCode(t, err, codes.InvalidArgument)
 }
 
+func TestDriverDeleteBucketWaitsForTheClaimToBeGone(t *testing.T) {
+	ctx := context.Background()
+	held := readyPVClaim()
+	held.Finalizers = []string{"test/hold"}
+	f := newFixture(t, nil, []client.Object{held})
+	req := &cosi.DriverDeleteBucketRequest{BucketId: testBucketID}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testPVClaimName}
+
+	_, err := f.p.DriverDeleteBucket(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+	got := &cosiv1alpha2.BucketClaim{}
+	if err := f.supervisor.Get(ctx, key, got); err != nil || got.DeletionTimestamp.IsZero() {
+		t.Fatalf("the claim should be deleting, got err=%v deletionTimestamp=%v", err, got.DeletionTimestamp)
+	}
+
+	got.Finalizers = nil
+	if err := f.supervisor.Update(ctx, got); err != nil {
+		t.Fatalf("release the claim: %v", err)
+	}
+	if _, err := f.p.DriverDeleteBucket(ctx, req); err != nil {
+		t.Fatalf("delete once the claim is gone: %v", err)
+	}
+}
+
 func TestS3BucketInfoAddressingStyle(t *testing.T) {
 	tests := []struct {
 		name      string
