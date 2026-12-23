@@ -18,7 +18,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"syscall"
@@ -37,6 +40,15 @@ import (
 )
 
 func main() {
+	options, err := parseDriverOptions(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "invalid command-line options: %v\n", err)
+		os.Exit(2)
+	}
+
 	log, err := newLogger()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "unable to create logger: %v\n", err)
@@ -52,7 +64,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	provisioner, err := newProvisioner(ctx, log)
+	provisioner, err := newProvisioner(ctx, log, options)
 	if err != nil {
 		log.Errorw("unable to create the provisioner", "error", err)
 		os.Exit(1)
@@ -65,13 +77,21 @@ func main() {
 }
 
 // newProvisioner wires the COSI backend to per-ObjectStore Secrets.
-func newProvisioner(ctx context.Context, log *zap.SugaredLogger) (cosi.ProvisionerServer, error) {
-	namespace := cositypes.DefaultNamespace
+func newProvisioner(ctx context.Context, log *zap.SugaredLogger, options driverOptions) (cosi.ProvisionerServer, error) {
+	// Supervisor Services run in an AppPlatform-generated svc-cosi-* namespace.
+	// Use the Downward API namespace so the Secret informer and credential store
+	// stay within the namespace whose Role grants list/watch access. Keep the
+	// legacy default for local manifests that do not set POD_NAMESPACE.
+	namespace := os.Getenv("POD_NAMESPACE")
+	if namespace == "" {
+		namespace = cositypes.DefaultNamespace
+	}
 
 	restConfig, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, fmt.Errorf("unable to load the in-cluster config: %w", err)
 	}
+	configureKubernetesClient(restConfig, options)
 	client, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create the Kubernetes client: %w", err)
@@ -85,13 +105,57 @@ func newProvisioner(ctx context.Context, log *zap.SugaredLogger) (cosi.Provision
 	resolver := store.NewServiceSecretResolver(secrets)
 
 	log.Infow("resolving service Secrets", "namespace", namespace,
-		"secret_name_pattern", "svc-cosi-<objectstore-namespace>-<objectstore-name>")
+		"secret_name_pattern", "svc-cosi-<objectstore-namespace>-<objectstore-name>-<hash>")
 	return service.NewProvisionerServer(
 		log,
 		backend.NewProvider(resolver),
 		store.NewSecretCredentialStore(secrets),
 		service.WithBucketClaimAuthorizer(service.NewBucketClaimAuthorizer(dynamicClient)),
 	), nil
+}
+
+const (
+	kubernetesClientQPS   = 50
+	kubernetesClientBurst = 100
+)
+
+type driverOptions struct {
+	kubernetesClientQPS   float64
+	kubernetesClientBurst int
+}
+
+func parseDriverOptions(args []string) (driverOptions, error) {
+	options := driverOptions{
+		kubernetesClientQPS:   kubernetesClientQPS,
+		kubernetesClientBurst: kubernetesClientBurst,
+	}
+
+	flags := flag.NewFlagSet("vsphere-cosi", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.Float64Var(&options.kubernetesClientQPS, "kubernetes-client-qps", options.kubernetesClientQPS,
+		"maximum sustained Kubernetes API requests per second")
+	flags.IntVar(&options.kubernetesClientBurst, "kubernetes-client-burst", options.kubernetesClientBurst,
+		"maximum burst of Kubernetes API requests")
+	if err := flags.Parse(args); err != nil {
+		return driverOptions{}, err
+	}
+	if flags.NArg() > 0 {
+		return driverOptions{}, fmt.Errorf("unexpected command-line arguments: %q", flags.Args())
+	}
+	qps := float32(options.kubernetesClientQPS)
+	if qps <= 0 || math.IsNaN(float64(qps)) || math.IsInf(float64(qps), 0) ||
+		options.kubernetesClientQPS > math.MaxFloat32 {
+		return driverOptions{}, fmt.Errorf("--kubernetes-client-qps must be greater than 0 and no larger than %g", math.MaxFloat32)
+	}
+	if options.kubernetesClientBurst <= 0 {
+		return driverOptions{}, fmt.Errorf("--kubernetes-client-burst must be greater than 0")
+	}
+	return options, nil
+}
+
+func configureKubernetesClient(config *rest.Config, options driverOptions) {
+	config.QPS = float32(options.kubernetesClientQPS)
+	config.Burst = options.kubernetesClientBurst
 }
 
 func newLogger() (*zap.SugaredLogger, error) {

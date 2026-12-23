@@ -46,3 +46,40 @@ def test_shipped_config_matches_deploy_script():
     assert cfg.driver.deployment == _script_var("DRIVER_DEPLOY")
     assert cfg.controller.namespace == _script_var("CONTROLLER_NS")
     assert cfg.controller.deployment == _script_var("CONTROLLER_DEPLOY")
+
+
+def test_sidecar_uses_pod_network_for_health_probe():
+    deploy = _supervisor_deployment()
+    pod_spec = deploy["spec"]["template"]["spec"]
+    sidecar = next(
+        container
+        for container in pod_spec["containers"]
+        if container["name"] == "objectstorage-provisioner-sidecar"
+    )
+    assert pod_spec.get("hostNetwork") is not True
+    assert "nodeSelector" not in pod_spec
+    assert "host" not in sidecar["livenessProbe"]["httpGet"]
+    assert "--health-probe-bind-address=:8081" in sidecar["args"]
+
+
+def test_sidecar_disables_metrics_listener():
+    deploy = _supervisor_deployment()
+    sidecar = next(
+        container
+        for container in deploy["spec"]["template"]["spec"]["containers"]
+        if container["name"] == "objectstorage-provisioner-sidecar"
+    )
+    assert "--metrics-bind-address=0" in sidecar["args"]
+
+
+def test_driver_manifest_passes_kubernetes_client_limits_as_flags():
+    deploy = _supervisor_deployment()
+    driver = next(
+        container
+        for container in deploy["spec"]["template"]["spec"]["containers"]
+        if container["name"] == "vsphere-cosi-driver"
+    )
+    assert driver["args"] == [
+        "--kubernetes-client-qps=50",
+        "--kubernetes-client-burst=100",
+    ]

@@ -26,16 +26,26 @@ import (
 
 // Errors returned by an ObjectStoreBackend. Anything else is treated as retryable.
 var (
-	ErrNotFound       = errors.New("not found")
-	ErrAlreadyExists  = errors.New("already exists")
-	ErrLimitExceeded  = errors.New("limit exceeded")
-	ErrBucketNotEmpty = errors.New("bucket is not empty")
+	ErrNotFound      = errors.New("not found")
+	ErrAlreadyExists = errors.New("already exists")
+	// ErrInvalidDocument means the object store returned a policy document that is
+	// empty or cannot be decoded. Callers treat it as "differs" and rewrite the policy.
+	ErrInvalidDocument = errors.New("unreadable policy document")
+	ErrLimitExceeded   = errors.New("limit exceeded")
+	ErrBucketNotEmpty  = errors.New("bucket is not empty")
 	// ErrBucketTaken means the bucket name belongs to another account.
 	ErrBucketTaken = errors.New("bucket name is taken")
 	// ErrAccessDenied means the credential is known but the action is not allowed.
 	ErrAccessDenied = errors.New("access denied")
 	// ErrBadCredentials means the object store does not recognize the key or signature.
 	ErrBadCredentials = errors.New("credentials not accepted")
+	// ErrInvalidRequest means the object store rejected a request or document that
+	// the driver generated. It is retryable because the store configuration or
+	// accepted contract may change independently of driver input validation.
+	ErrInvalidRequest = errors.New("object-store request rejected")
+	// ErrConflict means the object store rejected a state transition that may
+	// succeed after a concurrent cleanup operation completes.
+	ErrConflict = errors.New("object-store conflict")
 )
 
 // ObjectStoreBackend is one object store, seen as its account root user.
@@ -51,6 +61,7 @@ type ObjectStoreBackend interface {
 
 	CreateUser(ctx context.Context, user string) error
 	DeleteUser(ctx context.Context, user string) error
+	GetUserPolicy(ctx context.Context, user, policyName string) (string, error)
 	PutUserPolicy(ctx context.Context, user, policyName, document string) error
 	DeleteUserPolicy(ctx context.Context, user, policyName string) error
 	ListAccessKeys(ctx context.Context, user string) ([]string, error)

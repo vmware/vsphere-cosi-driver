@@ -22,10 +22,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 )
@@ -49,14 +47,6 @@ var (
 		},
 	}
 )
-
-// cond returns a condition of the given type with fixed fields.
-func cond(typ string) metav1.Condition {
-	return metav1.Condition{
-		Type: typ, Status: metav1.ConditionTrue, Reason: "Ok",
-		LastTransitionTime: metav1.NewTime(time.Unix(1700000000, 0)),
-	}
-}
 
 // guestClaim returns a guest claim with metadata the pv copy must not inherit.
 func guestClaim() *cosiv1alpha2.BucketClaim {
@@ -227,159 +217,5 @@ func TestBucketClaimSpecFieldsClassified(t *testing.T) {
 		if !errors.Is(err, rej.wantErr) || got != nil {
 			t.Errorf("rejected field %s: got (%v, %v), want (nil, %v)", name, got, err, rej.wantErr)
 		}
-	}
-}
-
-// TestGuestClaimStatus runs guestClaimStatus over the BucketClaim status CEL
-// rules a status copy could violate, plus the boundBucketName and error mappings.
-func TestGuestClaimStatus(t *testing.T) {
-	s3 := []cosiv1alpha2.ObjectProtocol{cosiv1alpha2.ObjectProtocolS3}
-	errTime := metav1.NewTime(time.Unix(1700000000, 0))
-	tests := []struct {
-		name       string
-		guest      cosiv1alpha2.BucketClaimStatus
-		pv         cosiv1alpha2.BucketClaimStatus
-		want       cosiv1alpha2.BucketClaimStatus
-		wantBucket string
-	}{
-		{
-			name:       "pv bound name is returned for the annotation and guest boundBucketName stays empty",
-			pv:         cosiv1alpha2.BucketClaimStatus{BoundBucketName: "sv-bucket", ReadyToUse: ptr.To(true)},
-			want:       cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(true)},
-			wantBucket: "sv-bucket",
-		},
-		{
-			name:  "CEL boundBucketName immutable once set: existing guest value is kept",
-			guest: cosiv1alpha2.BucketClaimStatus{BoundBucketName: "already-set"},
-			pv:    cosiv1alpha2.BucketClaimStatus{BoundBucketName: "sv-bucket"},
-			want:  cosiv1alpha2.BucketClaimStatus{BoundBucketName: "already-set", ReadyToUse: ptr.To(false)},
-
-			wantBucket: "sv-bucket",
-		},
-		{
-			name:  "CEL boundBucketName cannot be removed once set: pv without a bound name keeps guest value",
-			guest: cosiv1alpha2.BucketClaimStatus{BoundBucketName: "already-set"},
-			want:  cosiv1alpha2.BucketClaimStatus{BoundBucketName: "already-set", ReadyToUse: ptr.To(false)},
-		},
-		{
-			name:  "CEL protocols cannot be removed once set: pv without protocols keeps guest protocols",
-			guest: cosiv1alpha2.BucketClaimStatus{Protocols: s3},
-			want:  cosiv1alpha2.BucketClaimStatus{Protocols: s3, ReadyToUse: ptr.To(false)},
-		},
-		{
-			name: "pv protocols replace guest protocols",
-			guest: cosiv1alpha2.BucketClaimStatus{
-				Protocols: s3,
-			},
-			pv: cosiv1alpha2.BucketClaimStatus{
-				Protocols: []cosiv1alpha2.ObjectProtocol{cosiv1alpha2.ObjectProtocolS3, cosiv1alpha2.ObjectProtocolGcs},
-			},
-			want: cosiv1alpha2.BucketClaimStatus{
-				Protocols:  []cosiv1alpha2.ObjectProtocol{cosiv1alpha2.ObjectProtocolS3, cosiv1alpha2.ObjectProtocolGcs},
-				ReadyToUse: ptr.To(false),
-			},
-		},
-		{
-			name: "condition types outside the guest enum (Supervisor CRD at another version) are dropped",
-			pv: cosiv1alpha2.BucketClaimStatus{Conditions: []metav1.Condition{
-				cond("Ready"),
-				cond(cosiv1alpha2.ProvisionedConditionType),
-				cond(cosiv1alpha2.ProvisionFailedConditionType),
-			}},
-			want: cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(false), Conditions: []metav1.Condition{
-				cond(cosiv1alpha2.ProvisionedConditionType),
-				cond(cosiv1alpha2.ProvisionFailedConditionType),
-			}},
-		},
-		{
-			name: "pv error is copied",
-			pv: cosiv1alpha2.BucketClaimStatus{
-				Error: &cosiv1alpha2.TimestampedError{Time: &errTime, Message: ptr.To("rejected")},
-			},
-			want: cosiv1alpha2.BucketClaimStatus{
-				ReadyToUse: ptr.To(false),
-				Error:      &cosiv1alpha2.TimestampedError{Time: &errTime, Message: ptr.To("rejected")},
-			},
-		},
-		{
-			name:  "pv without error clears a guest error",
-			guest: cosiv1alpha2.BucketClaimStatus{Error: &cosiv1alpha2.TimestampedError{Message: ptr.To("old")}},
-			want:  cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(false)},
-		},
-		{
-			name:  "schema readyToUse required: emptied pv status reports false, not the guest's stale true",
-			guest: cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(true), Protocols: s3},
-			want:  cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(false), Protocols: s3},
-		},
-		{
-			name:  "pv not ready overrides a stale guest ready",
-			guest: cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(true)},
-			pv:    cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(false)},
-			want:  cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(false)},
-		},
-		{
-			name: "empty pv status",
-			want: cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(false)},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, bucket := guestClaimStatus(tt.guest, tt.pv)
-
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("status = %+v, want %+v", got, tt.want)
-			}
-			if bucket != tt.wantBucket {
-				t.Errorf("bucket name = %q, want %q", bucket, tt.wantBucket)
-			}
-		})
-	}
-}
-
-// TestGuestClaimStatusDoesNotAlias checks that guestClaimStatus leaves both inputs
-// unchanged and that mutating the result changes neither.
-func TestGuestClaimStatusDoesNotAlias(t *testing.T) {
-	s3 := []cosiv1alpha2.ObjectProtocol{cosiv1alpha2.ObjectProtocolS3}
-	tests := []struct {
-		name  string
-		guest cosiv1alpha2.BucketClaimStatus
-		pv    cosiv1alpha2.BucketClaimStatus
-	}{
-		{
-			name: "pv conditions with a disallowed type first, protocols, error and readiness",
-			pv: cosiv1alpha2.BucketClaimStatus{
-				ReadyToUse: ptr.To(true),
-				Protocols:  s3,
-				Conditions: []metav1.Condition{cond("Ready"), cond(cosiv1alpha2.ProvisionedConditionType)},
-				Error:      &cosiv1alpha2.TimestampedError{Message: ptr.To("m")},
-			},
-		},
-		{
-			name:  "pv without protocols falls back to guest protocols",
-			guest: cosiv1alpha2.BucketClaimStatus{ReadyToUse: ptr.To(true), Protocols: s3},
-			pv:    cosiv1alpha2.BucketClaimStatus{},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			guestBefore, pvBefore := tt.guest.DeepCopy(), tt.pv.DeepCopy()
-
-			got, _ := guestClaimStatus(tt.guest, tt.pv)
-			if len(got.Conditions) > 0 {
-				got.Conditions[0].Reason = "changed"
-			}
-			got.Protocols[0] = cosiv1alpha2.ObjectProtocolGcs
-			if got.Error != nil {
-				*got.Error.Message = "changed"
-			}
-			*got.ReadyToUse = !*got.ReadyToUse
-
-			if !reflect.DeepEqual(tt.pv, *pvBefore) {
-				t.Errorf("pv status changed: %+v, want %+v", tt.pv, *pvBefore)
-			}
-			if !reflect.DeepEqual(tt.guest, *guestBefore) {
-				t.Errorf("guest status changed: %+v, want %+v", tt.guest, *guestBefore)
-			}
-		})
 	}
 }

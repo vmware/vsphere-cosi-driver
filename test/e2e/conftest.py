@@ -18,6 +18,8 @@ def pytest_addoption(parser):
                      help="kubeconfig path (overrides cluster.kubeconfig in --config)")
     parser.addoption("--context", default=None,
                      help="Kubernetes context (overrides cluster.context in --config)")
+    parser.addoption("--system-namespace", default=None,
+                     help="generated Supervisor Service namespace (or set COSI_SYSTEM_NAMESPACE)")
     parser.addoption("--objectstore-name", default=None,
                      help="ObjectStore name for the COSI smoke tests")
     parser.addoption("--objectstore-namespace", default=None,
@@ -38,10 +40,16 @@ def _smoke_objectstore_configured(config):
 def pytest_collection_modifyitems(config, items):
     smoke_configured = _smoke_objectstore_configured(config)
     for item in items:
-        if os.sep + "unit" + os.sep in str(item.path):
+        path_parts = item.path.relative_to(config.rootpath).parts
+        if "unit" in path_parts:
             item.add_marker(pytest.mark.unit)
-        if os.sep + "smoke" + os.sep in str(item.path):
+        if "smoke" in path_parts:
             item.add_marker(pytest.mark.smoke)
+            smoke_index = path_parts.index("smoke")
+            if smoke_index + 1 < len(path_parts):
+                suite = path_parts[smoke_index + 1]
+                if suite in {"bucketaccess", "bucketclaim", "osap"}:
+                    item.add_marker(getattr(pytest.mark, suite))
             if not smoke_configured:
                 item.add_marker(pytest.mark.skip(
                     reason="set smoke.objectstore_name or --objectstore-name to enable smoke tests"))

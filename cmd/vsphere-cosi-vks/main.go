@@ -1,0 +1,193 @@
+/*
+Copyright 2026 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command vsphere-cosi-vks is the COSI driver for VKS clusters. It runs in the
+// VKS cluster and mirrors BucketClaims and BucketAccesses to the Supervisor.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
+)
+
+const (
+	defaultHealthProbeBindAddress = ":8081"
+
+	livenessPath  = "/healthz"
+	readinessPath = "/readyz"
+
+	readHeaderTimeout = 5 * time.Second
+	shutdownTimeout   = 5 * time.Second
+)
+
+type options struct {
+	healthProbeBindAddress string
+}
+
+func main() {
+	opts, err := parseOptions(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "invalid command-line options: %v\n", err)
+		os.Exit(2)
+	}
+
+	log, err := newLogger()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "unable to create logger: %v\n", err)
+		os.Exit(1)
+	}
+
+	endpoint := os.Getenv(cositypes.EnvVarEndpoint)
+	if endpoint == "" {
+		log.Errorw("COSI endpoint cannot be empty", "environment_variable", cositypes.EnvVarEndpoint)
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	healthListener, err := net.Listen("tcp", opts.healthProbeBindAddress)
+	if err != nil {
+		log.Errorw("unable to listen for health probes", "address", opts.healthProbeBindAddress, "error", err)
+		os.Exit(1)
+	}
+	cosiListener, err := listenCOSI(endpoint)
+	if err != nil {
+		log.Errorw("unable to listen for COSI requests", "endpoint", endpoint, "error", err)
+		os.Exit(1)
+	}
+
+	var health probes
+	// The driver's own setup goes here, before the driver reports ready.
+	health.ready.Store(true)
+
+	log.Infow("starting the VKS COSI driver", "name", cositypes.Name, "endpoint", endpoint,
+		"health_probe_address", healthListener.Addr().String())
+	if err := run(ctx, healthListener, cosiListener, &health); err != nil {
+		log.Errorw("exiting on error", "error", err)
+		os.Exit(1)
+	}
+}
+
+// run serves the health endpoints and the COSI services until ctx is cancelled
+// or either server fails, and stops both before it returns.
+func run(ctx context.Context, healthListener, cosiListener net.Listener, health *probes) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make(chan error, 2)
+	go func() { results <- serve(ctx, healthListener, health.handler()) }()
+	go func() { results <- serveCOSI(ctx, cosiListener) }()
+
+	first := <-results
+	cancel()
+	return errors.Join(first, <-results)
+}
+
+// probes answers the liveness and readiness probes. It is not ready until ready
+// is set.
+type probes struct {
+	ready atomic.Bool
+}
+
+func (p *probes) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+livenessPath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "ok")
+	})
+	mux.HandleFunc("GET "+readinessPath, func(w http.ResponseWriter, _ *http.Request) {
+		if !p.ready.Load() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprint(w, "ok")
+	})
+	return mux
+}
+
+// serve answers requests on listener until ctx is cancelled, then shuts down
+// gracefully. It returns nil after a clean shutdown.
+func serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.Serve(listener) }()
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("health server stopped: %w", err)
+	case <-ctx.Done():
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("unable to shut down the health server: %w", err)
+	}
+	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("health server stopped: %w", err)
+	}
+	return nil
+}
+
+func parseOptions(args []string) (options, error) {
+	opts := options{healthProbeBindAddress: defaultHealthProbeBindAddress}
+
+	flags := flag.NewFlagSet("vsphere-cosi-vks", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	flags.StringVar(&opts.healthProbeBindAddress, "health-probe-bind-address", opts.healthProbeBindAddress,
+		"address the liveness and readiness endpoints listen on")
+	if err := flags.Parse(args); err != nil {
+		return options{}, err
+	}
+	if flags.NArg() > 0 {
+		return options{}, fmt.Errorf("unexpected command-line arguments: %q", flags.Args())
+	}
+	if opts.healthProbeBindAddress == "" {
+		return options{}, errors.New("--health-probe-bind-address must not be empty")
+	}
+	return opts, nil
+}
+
+func newLogger() (*zap.SugaredLogger, error) {
+	config := zap.NewProductionConfig()
+	config.EncoderConfig.TimeKey = "time"
+	config.EncoderConfig.EncodeTime = zapcore.RFC3339NanoTimeEncoder
+	logger, err := config.Build()
+	if err != nil {
+		return nil, err
+	}
+	return logger.Sugar(), nil
+}
