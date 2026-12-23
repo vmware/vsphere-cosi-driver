@@ -20,6 +20,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,6 +40,8 @@ func TestRunCommandExitStatus(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = occupied.Close() })
 
+	missing := t.TempDir()
+
 	tests := []struct {
 		name     string
 		args     []string
@@ -52,6 +55,11 @@ func TestRunCommandExitStatus(t *testing.T) {
 		{name: "missing endpoint", args: []string{"--health-probe-bind-address=127.0.0.1:0"}, endpoint: "", want: 1},
 		{name: "health address in use", args: []string{"--health-probe-bind-address=" + occupied.Addr().String()}, endpoint: endpoint, want: 1},
 		{name: "COSI endpoint is not a unix socket", args: []string{"--health-probe-bind-address=127.0.0.1:0"}, endpoint: "tcp://127.0.0.1:1", want: 1},
+		{name: "Supervisor configuration is missing", args: []string{
+			"--health-probe-bind-address=127.0.0.1:0",
+			"--provider-credentials-dir=" + missing,
+			"--config-path=" + filepath.Join(missing, "pvcosi.conf"),
+		}, endpoint: endpoint, want: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +88,7 @@ func TestServeDriver(t *testing.T) {
 		defer cancel()
 		done := make(chan int, 1)
 		go func() {
-			done <- serveDriver(ctx, zap.NewNop().Sugar(), endpoint, healthListener, cosiListener)
+			done <- serveDriver(ctx, zap.NewNop().Sugar(), endpoint, healthListener, cosiListener, stubProvisioner{})
 		}()
 
 		client := &http.Client{Timeout: 10 * time.Second}
@@ -132,7 +140,7 @@ func TestServeDriver(t *testing.T) {
 
 		done := make(chan int, 1)
 		go func() {
-			done <- serveDriver(context.Background(), zap.NewNop().Sugar(), endpoint, healthListener, cosiListener)
+			done <- serveDriver(context.Background(), zap.NewNop().Sugar(), endpoint, healthListener, cosiListener, stubProvisioner{})
 		}()
 		select {
 		case status := <-done:
