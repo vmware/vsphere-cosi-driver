@@ -55,6 +55,28 @@ func testCA(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
+func TestIsCanonicalUID(t *testing.T) {
+	tests := []struct {
+		name string
+		uid  types.UID
+		want bool
+	}{
+		{"canonical", testUID, true},
+		{"upper case", types.UID(strings.ToUpper(testUID)), false},
+		{"empty", "", false},
+		{"one character short", types.UID(testUID[:len(testUID)-1]), false},
+		{"no hyphens", types.UID(strings.ReplaceAll(testUID, "-", "")), false},
+		{"surrounding space", " " + testUID, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsCanonicalUID(tt.uid); got != tt.want {
+				t.Errorf("IsCanonicalUID(%q) = %v, want %v", tt.uid, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoad(t *testing.T) {
 	ca := testCA(t)
 	goodConf := "[GC]\nendpoint = \"10.0.0.1\"\nport = \"6443\"\ntanzukubernetescluster-uid = \"" + testUID + "\"\n"
@@ -138,9 +160,10 @@ func TestLoad(t *testing.T) {
 				}
 			}
 			conf := tt.conf
-			if conf == "" {
+			switch conf {
+			case "":
 				conf = goodConf
-			} else if conf == "<empty>" {
+			case "<empty>":
 				conf = ""
 			}
 			confPath := filepath.Join(t.TempDir(), "pvcosi.conf")

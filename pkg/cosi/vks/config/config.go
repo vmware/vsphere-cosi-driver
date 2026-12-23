@@ -69,8 +69,8 @@ const (
 	FieldUID       Field = "[GC] tanzukubernetescluster-uid"
 )
 
-// Error is a load failure for one Field. It matches ErrMissing, ErrEmpty, ErrUnreadable or ErrInvalid with
-// errors.Is, and Field with errors.As.
+// Error is a load failure for one Field. errors.Is matches its Reason, one of ErrMissing, ErrEmpty,
+// ErrUnreadable and ErrInvalid, and errors.As finds the *Error to read Field from.
 type Error struct {
 	Field  Field
 	Reason error
@@ -87,6 +87,11 @@ func (e *Error) Error() string {
 func (e *Error) Unwrap() []error { return []error{e.Reason, e.Detail} }
 
 var canonicalUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsCanonicalUID reports whether uid is a lowercase canonical UUID.
+func IsCanonicalUID(uid types.UID) bool {
+	return canonicalUID.MatchString(string(uid))
+}
 
 // Config is everything pvCOSI needs to reach the Supervisor.
 type Config struct {
@@ -163,7 +168,7 @@ func Load(credsDir, configPath string) (*Config, error) {
 }
 
 func validateClusterUID(uid types.UID) error {
-	if !canonicalUID.MatchString(string(uid)) {
+	if !IsCanonicalUID(uid) {
 		return &Error{Field: FieldUID, Reason: ErrInvalid,
 			Detail: fmt.Errorf("%q is not a lowercase canonical UUID", uid)}
 	}

@@ -65,7 +65,7 @@ func NewProvisioner(guest GuestClient, supervisor SupervisorClient,
 // claimUID returns the guest claim UID that a bucket ID names.
 func claimUID(bucketID string) (types.UID, error) {
 	uid, ok := strings.CutPrefix(bucketID, guestBucketPrefix)
-	if !ok || !canonicalUID.MatchString(uid) {
+	if !ok || !config.IsCanonicalUID(types.UID(uid)) {
 		return "", errNotGuestBucketID
 	}
 	return types.UID(uid), nil

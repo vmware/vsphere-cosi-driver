@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"regexp"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,8 +36,6 @@ const (
 	labelGuestNamespace = "cosi.vsphere.vmware.com/guest-namespace"
 	annotationGuestName = "cosi.vsphere.vmware.com/guest-name"
 )
-
-var canonicalUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // pvNamer derives the Supervisor name, labels and annotation for the copy of a
 // guest object from one validated cluster identity.
@@ -102,7 +99,7 @@ func isNilObject(obj metav1.Object) bool {
 
 // validateUID returns an error naming field unless uid is a lowercase canonical UUID.
 func validateUID(field string, uid types.UID) error {
-	if !canonicalUID.MatchString(string(uid)) {
+	if !config.IsCanonicalUID(uid) {
 		return fmt.Errorf("%s %q is not a lowercase canonical UUID", field, uid)
 	}
 	return nil

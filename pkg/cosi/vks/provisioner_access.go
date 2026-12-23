@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
 // accountPrefix starts the account name the sidecar gives a BucketAccess: the
@@ -39,7 +40,7 @@ var errNotAccountName = errors.New("account is not a name of the form ba-<access
 // accessUID returns the guest BucketAccess UID that an account names.
 func accessUID(account string) (types.UID, error) {
 	uid, ok := strings.CutPrefix(account, accountPrefix)
-	if !ok || !canonicalUID.MatchString(uid) {
+	if !ok || !config.IsCanonicalUID(types.UID(uid)) {
 		return "", errNotAccountName
 	}
 	return types.UID(uid), nil
