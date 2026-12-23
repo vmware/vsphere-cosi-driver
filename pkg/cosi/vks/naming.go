@@ -25,7 +25,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
@@ -37,25 +36,25 @@ const (
 	annotationGuestName = "cosi.vsphere.vmware.com/guest-name"
 )
 
-// pvNamer derives the Supervisor name, labels and annotation for the copy of a
+// supervisorNamer derives the Supervisor name, labels and annotation for the copy of a
 // guest object from one validated cluster identity.
-type pvNamer struct{ cluster config.ClusterIdentity }
+type supervisorNamer struct{ cluster config.ClusterIdentity }
 
-// newPVNamer validates cluster and returns the namer for it.
-func newPVNamer(cluster config.ClusterIdentity) (pvNamer, error) {
+// newSupervisorNamer validates cluster and returns the namer for it.
+func newSupervisorNamer(cluster config.ClusterIdentity) (supervisorNamer, error) {
 	if err := validateUID("cluster UID", cluster.UID); err != nil {
-		return pvNamer{}, err
+		return supervisorNamer{}, err
 	}
 	if errs := validation.IsDNS1123Label(cluster.Namespace); len(errs) > 0 {
-		return pvNamer{}, fmt.Errorf("cluster Namespace %q is not a DNS-1123 label: %s",
+		return supervisorNamer{}, fmt.Errorf("cluster Namespace %q is not a DNS-1123 label: %s",
 			cluster.Namespace, strings.Join(errs, "; "))
 	}
-	return pvNamer{cluster: cluster}, nil
+	return supervisorNamer{cluster: cluster}, nil
 }
 
 // name returns the Supervisor object name for a guest object. Changing the format
 // orphans existing copies and their buckets.
-func (n pvNamer) name(guestUID types.UID) (string, error) {
+func (n supervisorNamer) name(guestUID types.UID) (string, error) {
 	// A zero-value namer would otherwise produce a name with no cluster UID.
 	if err := validateUID("cluster UID", n.cluster.UID); err != nil {
 		return "", err
@@ -69,7 +68,7 @@ func (n pvNamer) name(guestUID types.UID) (string, error) {
 // objectMeta returns the metadata for guest's copy in the hosting namespace. It
 // sets no owner references, and records the guest name as an annotation because
 // it can exceed the label value limit.
-func (n pvNamer) objectMeta(guest metav1.Object) (metav1.ObjectMeta, error) {
+func (n supervisorNamer) objectMeta(guest metav1.Object) (metav1.ObjectMeta, error) {
 	if isNilObject(guest) {
 		return metav1.ObjectMeta{}, errors.New("guest object must not be nil")
 	}
