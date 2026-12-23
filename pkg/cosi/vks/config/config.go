@@ -69,8 +69,8 @@ const (
 	FieldUID       Field = "[GC] tanzukubernetescluster-uid"
 )
 
-// Error is a load failure for one Field. It matches ErrMissing, ErrEmpty, ErrUnreadable or ErrInvalid with
-// errors.Is, and Field with errors.As.
+// Error is a load failure for one Field. errors.Is matches its Reason, one of ErrMissing, ErrEmpty,
+// ErrUnreadable and ErrInvalid, and errors.As finds the *Error to read Field from.
 type Error struct {
 	Field  Field
 	Reason error
