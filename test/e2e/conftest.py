@@ -73,6 +73,41 @@ def cfg(request):
     return replace(loaded, cluster=cluster)
 
 
+def _namespace_override(request):
+    return (request.config.getoption("--system-namespace")
+            or os.environ.get("COSI_SYSTEM_NAMESPACE"))
+
+
+@pytest.fixture(scope="session")
+def driver_namespace(request, cfg):
+    """Resolve the generated Supervisor Service namespace when one is supplied.
+
+    Local kind keeps the static namespace from config. Supervisor packages are
+    installed into an AppPlatform-generated ``svc-cosi-*`` namespace, so the
+    E2E command must pass that namespace instead of using a source-manifest
+    placeholder.
+    """
+    namespace = _namespace_override(request) or cfg.driver.namespace
+    if not namespace:
+        raise pytest.UsageError(
+            "Supervisor E2E requires --system-namespace or COSI_SYSTEM_NAMESPACE "
+            "for the generated svc-cosi-* namespace"
+        )
+    return namespace
+
+
+@pytest.fixture(scope="session")
+def controller_namespace(request, cfg):
+    """The COSI controller shares the generated service namespace on Supervisor."""
+    namespace = _namespace_override(request) or cfg.controller.namespace
+    if not namespace:
+        raise pytest.UsageError(
+            "Supervisor E2E requires --system-namespace or COSI_SYSTEM_NAMESPACE "
+            "for the generated svc-cosi-* namespace"
+        )
+    return namespace
+
+
 @pytest.fixture(scope="session")
 def api_client(cfg):
     """ApiClient bound to the configured kubeconfig and context.

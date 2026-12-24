@@ -7,7 +7,8 @@ from kubernetes.client.rest import ApiException
 
 import e2e_wait
 from smoke.support.k8s import (
-    COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted, wait_ready, wait_secret_deleted,
+    COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted, wait_provisioned,
+    wait_ready, wait_secret_deleted,
 )
 
 
@@ -72,8 +73,8 @@ def bucket_access(env, entries, access_class=None, wait=True, timeout=None):
         COSI_GROUP, COSI_VERSION, env.namespace, "bucketaccesses", access_body(env, name, entries, access_class))
     try:
         if wait:
-            wait_ready(env.custom_objects, "bucketaccesses", name, env.namespace,
-                       f"BucketAccess {name}", timeout or env.smoke.timeout)
+            wait_provisioned(env.custom_objects, "bucketaccesses", name, env.namespace,
+                             f"BucketAccess {name}", timeout or env.smoke.timeout)
             for _, secret, _ in entries:
                 wait_for_secret(env, secret)
         uid = get_custom(env.custom_objects, "bucketaccesses", name, env.namespace)["metadata"]["uid"]

@@ -1,7 +1,8 @@
 # COSI smoke tests
 
-These are reusable pytest smoke-test utilities. The interactive workflow is implemented by
-`hack/cosi-e2e-smoke.py`. Each resource has its own folder; feature branches add assertions there.
+These are reusable pytest smoke-test utilities. The interactive standalone workflow is maintained
+with the internal VCF packaging repository; this upstream tree contains the automated pytest
+scenarios. Each resource has its own folder; feature branches add assertions there.
 
 The layout follows the resource boundary directly:
 

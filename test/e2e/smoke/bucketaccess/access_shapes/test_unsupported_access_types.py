@@ -8,7 +8,7 @@ from kubernetes.client.rest import ApiException
 
 import e2e_wait
 from smoke.support.k8s import (
-    COSI_GROUP, COSI_VERSION, delete_custom, get_custom, wait_custom_deleted,
+    COSI_GROUP, COSI_VERSION, condition_true, delete_custom, get_custom, wait_custom_deleted,
 )
 from smoke.support.modes import DATA_RW
 from smoke.support.resources import access_body, temporary_claim, unique
@@ -31,7 +31,7 @@ def _assert_refused(env, body, secret):
         deadline = time.monotonic() + OBSERVE_SECONDS
         def remains_refused():
             status = get_custom(env.custom_objects, "bucketaccesses", name, env.namespace).get("status", {})
-            assert status.get("readyToUse") is not True, "an unsupported BucketAccess became ready"
+            assert not condition_true(status, "Provisioned"), "an unsupported BucketAccess became provisioned"
             try:
                 env.core_v1.read_namespaced_secret(secret, env.namespace)
             except ApiException as exc:

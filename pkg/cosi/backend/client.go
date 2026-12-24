@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,12 @@ import (
 const requestTimeout = 30 * time.Second
 
 type operation string
+
+// Logger is the small logging surface needed for optional backend diagnostics.
+// Debugw is a no-op unless the application logger is configured for debug level.
+type Logger interface {
+	Debugw(msg string, keysAndValues ...any)
+}
 
 const (
 	operationCreateBucket     operation = "CreateBucket"
@@ -72,6 +79,7 @@ type awsBackend struct {
 
 type provider struct {
 	resolver store.ServiceResolver
+	log      Logger
 	mu       sync.Mutex
 	backends map[backendKey]cachedBackend
 }
@@ -91,8 +99,12 @@ type cachedBackend struct {
 // ObjectStore. The cache is replaced when the resolved svc-cosi credential or
 // endpoint configuration changes, so rotation is picked up without rebuilding an
 // SDK client for every RPC.
-func NewProvider(resolver store.ServiceResolver) Provider {
-	return &provider{resolver: resolver, backends: make(map[backendKey]cachedBackend)}
+func NewProvider(resolver store.ServiceResolver, log ...Logger) Provider {
+	var logger Logger
+	if len(log) > 0 {
+		logger = log[0]
+	}
+	return &provider{resolver: resolver, log: logger, backends: make(map[backendKey]cachedBackend)}
 }
 
 func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]string) (ObjectStoreBackend, error) {
@@ -113,7 +125,7 @@ func (p *provider) ForObjectStore(ctx context.Context, parameters map[string]str
 	}
 	p.mu.Unlock()
 
-	backendInterface, err := NewObjectStoreBackend(cfg)
+	backendInterface, err := newObjectStoreBackend(cfg, p.log)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +162,11 @@ func sameServiceConfig(a, b *store.ServiceConfig) bool {
 
 // NewObjectStoreBackend builds an ObjectStoreBackend for the given svc-cosi credential.
 func NewObjectStoreBackend(cfg *store.ServiceConfig) (ObjectStoreBackend, error) {
-	client, err := newHTTPClient(cfg.CA)
+	return newObjectStoreBackend(cfg, nil)
+}
+
+func newObjectStoreBackend(cfg *store.ServiceConfig, log Logger) (ObjectStoreBackend, error) {
+	client, err := newHTTPClient(cfg.CA, log)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +184,7 @@ func (b *awsBackend) closeIdleConnections() {
 	}
 }
 
-func newHTTPClient(ca []byte) (*http.Client, error) {
+func newHTTPClient(ca []byte, log Logger) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if len(ca) > 0 {
 		pool := x509.NewCertPool()
@@ -177,7 +193,63 @@ func newHTTPClient(ca []byte) (*http.Client, error) {
 		}
 		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	}
-	return &http.Client{Transport: transport, Timeout: requestTimeout}, nil
+	var roundTripper http.RoundTripper = transport
+	if log != nil {
+		roundTripper = &debugRoundTripper{base: transport, log: log}
+	}
+	return &http.Client{Transport: roundTripper, Timeout: requestTimeout}, nil
+}
+
+// debugRoundTripper records the destination and result of SDK HTTP requests without
+// logging authorization headers, query values, or request/response bodies. This keeps
+// the request trace useful for diagnosing IAM-to-S3 propagation while avoiding secrets.
+type debugRoundTripper struct {
+	base http.RoundTripper
+	log  Logger
+}
+
+func (t *debugRoundTripper) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func (t *debugRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	started := time.Now()
+	resp, err := t.base.RoundTrip(req)
+	fields := []any{
+		"method", req.Method,
+		"url", redactedURL(req.URL),
+		"duration", time.Since(started).String(),
+	}
+	if err != nil {
+		fields = append(fields, "error", err)
+		t.log.Debugw("object-store HTTP request failed", fields...)
+		return nil, err
+	}
+	fields = append(fields,
+		"status", resp.StatusCode,
+		"contentLength", resp.ContentLength,
+		"requestID", resp.Header.Get("x-amz-request-id"),
+		"extendedRequestID", resp.Header.Get("x-amz-id-2"),
+	)
+	t.log.Debugw("object-store HTTP request completed", fields...)
+	return resp, nil
+}
+
+func redactedURL(value *url.URL) string {
+	if value == nil {
+		return "<nil>"
+	}
+	redacted := *value
+	queryKeys := make([]string, 0, len(value.Query()))
+	for key := range value.Query() {
+		queryKeys = append(queryKeys, key)
+	}
+	sort.Strings(queryKeys)
+	redacted.RawQuery = strings.Join(queryKeys, "&")
+	redacted.Fragment = ""
+	return redacted.String()
 }
 
 func (b *awsBackend) awsConfig(accessKey, secretKey string) aws.Config {
@@ -201,6 +273,10 @@ func (b *awsBackend) newS3(accessKey, secretKey string) *s3.Client {
 
 func (b *awsBackend) S3Endpoint() string { return b.cfg.S3Endpoint }
 func (b *awsBackend) Region() string     { return b.cfg.Region }
+
+// IAMEndpoint is exposed for debug diagnostics. It is intentionally not part of
+// ObjectStoreBackend because callers should not depend on the concrete backend.
+func (b *awsBackend) IAMEndpoint() string { return b.cfg.IAMEndpoint }
 
 func (b *awsBackend) CreateBucket(ctx context.Context, bucket string) error {
 	input := &s3.CreateBucketInput{Bucket: aws.String(bucket)}

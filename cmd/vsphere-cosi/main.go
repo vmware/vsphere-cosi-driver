@@ -24,6 +24,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"go.uber.org/zap"
@@ -128,7 +129,7 @@ func newProvisionerForConfig(ctx context.Context, log *zap.SugaredLogger, option
 		"secret_name_pattern", "svc-cosi-<objectstore-namespace>-<objectstore-name>-<hash>")
 	return service.NewProvisionerServer(
 		log,
-		backend.NewProvider(resolver),
+		backend.NewProvider(resolver, log),
 		store.NewSecretCredentialStore(secrets),
 		service.WithBucketClaimAuthorizer(service.NewBucketClaimAuthorizer(dynamicClient)),
 	), nil
@@ -182,6 +183,13 @@ func newLogger() (*zap.SugaredLogger, error) {
 	config := zap.NewProductionConfig()
 	config.EncoderConfig.TimeKey = "time"
 	config.EncoderConfig.EncodeTime = zapcore.RFC3339NanoTimeEncoder
+	switch strings.ToLower(os.Getenv("VSPHERE_COSI_LOG_LEVEL")) {
+	case "", "info":
+	case "debug":
+		config.Level = zap.NewAtomicLevelAt(zap.DebugLevel)
+	default:
+		return nil, fmt.Errorf("VSPHERE_COSI_LOG_LEVEL must be info or debug")
+	}
 	logger, err := config.Build()
 	if err != nil {
 		return nil, err

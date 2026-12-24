@@ -52,17 +52,17 @@ def test_cluster_reachable(api_client):
     assert version.git_version
 
 
-def test_driver_deployment_available(apps_v1, cfg):
+def test_driver_deployment_available(apps_v1, cfg, driver_namespace):
     """The driver Deployment has all its replicas Available."""
-    _wait_deployment(apps_v1, cfg.driver.namespace, cfg.driver.deployment)
+    _wait_deployment(apps_v1, driver_namespace, cfg.driver.deployment)
 
 
-def test_controller_deployment_available(apps_v1, cfg):
+def test_controller_deployment_available(apps_v1, cfg, controller_namespace):
     """The upstream COSI controller Deployment has all its replicas Available."""
-    _wait_deployment(apps_v1, cfg.controller.namespace, cfg.controller.deployment)
+    _wait_deployment(apps_v1, controller_namespace, cfg.controller.deployment)
 
 
-def test_driver_leader_lease_live(coordination_v1, cfg):
+def test_driver_leader_lease_live(coordination_v1, cfg, driver_namespace):
     """The sidecar holds, and keeps renewing, its leader Lease for the driver.
 
     This shows the sidecar won leader election for this driver name. It does not show that
@@ -70,7 +70,7 @@ def test_driver_leader_lease_live(coordination_v1, cfg):
     two reads, so the local clock is not compared with the cluster's.
     """
     name = f"cosi-sidecar-leader-{cfg.driver.name}"
-    ns = cfg.driver.namespace
+    ns = driver_namespace
     first_seen = []
 
     def check():

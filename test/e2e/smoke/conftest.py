@@ -510,6 +510,48 @@ def _wait_ready(api, plural, name, namespace, what, timeout):
     e2e_wait.until(check, f"{what} to become ReadyToUse", timeout=timeout)
 
 
+def _condition(status, condition_type):
+    """Return a status condition by type, or None when it has not been reported."""
+    return next(
+        (condition for condition in (status or {}).get("conditions", [])
+         if condition.get("type") == condition_type),
+        None,
+    )
+
+
+def _condition_true(status, condition_type):
+    return (_condition(status, condition_type) or {}).get("status") == "True"
+
+
+def _wait_provisioned(api, plural, name, namespace, what, timeout):
+    """Wait for a BucketAccess Provisioned=True condition.
+
+    BucketAccess does not use BucketClaim/Bucket's ReadyToUse status field. The
+    COSI sidecar reports successful access provisioning with the Provisioned
+    condition and may leave readyToUse unset or false.
+    """
+    def check():
+        try:
+            obj = _get_custom(api, plural, name, namespace)
+        except ApiException as exc:
+            if exc.status == 404:
+                return False, f"{what} does not exist yet"
+            raise
+        status = obj.get("status", {})
+        condition = _condition(status, "Provisioned")
+        if condition and condition.get("status") == "True":
+            return True, ""
+        error = status.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return False, error["message"]
+        if condition:
+            detail = condition.get("message") or condition.get("reason") or "not provisioned"
+            return False, detail
+        return False, f"{what} has no Provisioned condition"
+
+    e2e_wait.until(check, f"{what} to become Provisioned", timeout=timeout)
+
+
 @pytest.fixture(scope="session")
 def smoke(cfg, request):
     objectstore_name = (
@@ -859,7 +901,8 @@ def bucket_access(custom_objects, core_v1, smoke, target_namespace, bucket_claim
         COSI_GROUP, COSI_VERSION, target_namespace, "bucketaccesses", body
     )
     try:
-        _wait_ready(custom_objects, "bucketaccesses", name, target_namespace, f"BucketAccess {name}", smoke.timeout)
+        _wait_provisioned(custom_objects, "bucketaccesses", name, target_namespace,
+                          f"BucketAccess {name}", smoke.timeout)
 
         def secret_ready():
             try:
