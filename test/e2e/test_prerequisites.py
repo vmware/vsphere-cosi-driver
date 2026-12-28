@@ -1,8 +1,11 @@
-"""Checks the testbed is ready: cluster reachable, driver and controller up, driver leader lease live."""
+"""Read-only checks that run before the E2E scenarios start."""
+import os
+
 import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
+import e2e_config
 import e2e_wait
 
 FIX = ("Deploy the driver first (local testbed: `make local-dev`; real "
@@ -13,8 +16,8 @@ def _forbidden(e, what):
     """Fails with the missing permission when the API refuses a read; otherwise returns."""
     if e.status in (401, 403):
         pytest.fail(f"Not allowed to read {what} (HTTP {e.status}). The suite needs read "
-                    "access to Deployments in the driver and controller namespaces and to "
-                    "Leases in the driver namespace.", pytrace=False)
+                    "access to Deployments in the driver and controller namespaces, Leases, "
+                    "the configured ObjectStore, and its COSI service Secret.", pytrace=False)
 
 
 def _deployment_ready(apps_v1, namespace, name):
@@ -44,6 +47,26 @@ def _wait_deployment(apps_v1, namespace, name):
                        f"Deployment {namespace}/{name} to be Available")
     except TimeoutError as e:
         pytest.fail(f"{e}. {FIX}", pytrace=False)
+
+
+def _smoke_objectstore(cfg, request):
+    name = (
+        request.config.getoption("--objectstore-name")
+        or os.environ.get("COSI_OBJECTSTORE_NAME")
+        or cfg.smoke.objectstore_name
+    )
+    target_namespace = (
+        request.config.getoption("--target-namespace")
+        or os.environ.get("COSI_TARGET_NAMESPACE")
+        or cfg.smoke.target_namespace
+    )
+    namespace = (
+        request.config.getoption("--objectstore-namespace")
+        or os.environ.get("COSI_OBJECTSTORE_NAMESPACE")
+        or cfg.smoke.objectstore_namespace
+        or target_namespace
+    )
+    return name, namespace
 
 
 def test_cluster_reachable(api_client):
@@ -97,3 +120,76 @@ def test_driver_leader_lease_live(coordination_v1, cfg):
     except TimeoutError as e:
         pytest.fail(f"{e}. Check that driver.name matches the driver's registered name "
                     "and that the sidecar container is running.", pytrace=False)
+
+
+def test_configured_objectstore_healthy(api_client, cfg, request):
+    """The configured ObjectStore exists and has no active reconciliation failure."""
+    name, namespace = _smoke_objectstore(cfg, request)
+    if not name:
+        pytest.skip("smoke.objectstore_name is not configured")
+    what = f"ObjectStore {namespace}/{name}"
+    try:
+        obj = client.CustomObjectsApi(api_client).get_namespaced_custom_object(
+            "objectstore.vsan.broadcom.com", "v1alpha1", namespace, "objectstores", name
+        )
+    except ApiException as e:
+        _forbidden(e, what)
+        if e.status == 404:
+            pytest.fail(
+                f"{what} does not exist; install the ObjectStore before running E2E",
+                pytrace=False,
+            )
+        raise
+
+    status = obj.get("status") or {}
+    conditions = status.get("conditions") or []
+    failed = next(
+        (
+            condition
+            for condition in conditions
+            if condition.get("type") in {"SystemFailed", "ReconcileFailing"}
+            and condition.get("status") == "True"
+        ),
+        None,
+    )
+    if failed:
+        reason = failed.get("reason") or "unknown reason"
+        message = failed.get("message") or "no diagnostic message"
+        pytest.fail(f"{what} reports {failed['type']}=True ({reason}): {message}", pytrace=False)
+
+    health = status.get("healthState")
+    if health != "Healthy":
+        pytest.fail(f"{what} healthState is {health or 'missing'}; expected Healthy", pytrace=False)
+
+
+def test_canonical_cosi_service_secret_exists(core_v1, cfg, request):
+    """Smoke tests require the precreated ObjectStore-specific service Secret."""
+    objectstore_name, objectstore_namespace = _smoke_objectstore(cfg, request)
+    if not objectstore_name:
+        pytest.skip("smoke.objectstore_name is not configured")
+
+    system_namespace = (
+        request.config.getoption("--system-namespace")
+        or os.environ.get("COSI_SYSTEM_NAMESPACE")
+        or cfg.driver.namespace
+    )
+    name = e2e_config.service_secret_name(objectstore_namespace, objectstore_name)
+    what = f"COSI service Secret {system_namespace}/{name}"
+    try:
+        secret = core_v1.read_namespaced_secret(name, system_namespace)
+    except ApiException as e:
+        _forbidden(e, what)
+        if e.status == 404:
+            pytest.fail(
+                f"required {what} does not exist; run the COSI ObjectStore bootstrap utility first",
+                pytrace=False,
+            )
+        raise
+
+    required = {"akey", "secret", "iamEndpoint", "s3Endpoint"}
+    missing = sorted(key for key in required if not (secret.data or {}).get(key))
+    if missing:
+        pytest.fail(
+            f"required {what} is missing or has empty keys: {', '.join(missing)}",
+            pytrace=False,
+        )

@@ -17,6 +17,7 @@ pip install -r test/e2e/requirements.txt         # once
 make test-e2e                                    # uses config/config.yaml (default: the local kind testbed)
 make test-e2e CONFIG=my-config.yaml              # your own cluster
 make test-e2e ARGS="-k lease"               # any pytest arguments
+make test-e2e-precheck CONFIG=my-config.yaml     # run the read-only checks only
 pytest test/e2e --config my-config.yaml          # make is optional
 make test-e2e-unit                               # the suite's own tests; no cluster needed
 ```
@@ -47,6 +48,8 @@ You prepare the testbed. The suite verifies it; it never provisions it. `hack/de
 
 ## Tests
 
-`test_prerequisites.py` fails fast, naming the fix, when the testbed is not ready. Scenario tests land here as the driver's RPCs do. State is read from the Kubernetes API, never from log lines.
+`make test-e2e` runs `test_prerequisites.py` as a separate, read-only precheck before any scenario tests. When an ObjectStore is configured, it verifies the ObjectStore is Healthy, has no active reconcile failure, and its canonical service Secret exists in the configured driver namespace. A failed precheck stops the target before scenario tests can create resources. Set cluster and ObjectStore values in `CONFIG`; use `PRECHECK_ARGS` for command-line overrides that must also be used by the precheck. `ARGS` continues to select or configure the scenario test run.
+
+The checks read state from the Kubernetes API; they do not install COSI, create an ObjectStore, or bootstrap the service Secret. Use the utility scripts in `util/` for provisioning and `make test-e2e-precheck` to verify the resulting cluster state.
 
 If kind's API port changed (Docker restart), run `kind export kubeconfig --name cosi-cluster`.

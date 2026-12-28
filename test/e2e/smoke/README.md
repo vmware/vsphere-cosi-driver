@@ -27,9 +27,9 @@ The kubeconfig, context, and ObjectStore can also be passed directly:
 
 ```bash
 make test-e2e CONFIG=test/e2e/config/examples/supervisor.yaml \
-  ARGS="-m smoke --kubeconfig ~/.kube/supervisor.yaml --context supervisor \
+  PRECHECK_ARGS="--kubeconfig ~/.kube/supervisor.yaml --context supervisor \
         --objectstore-name smoke-os-1 --objectstore-namespace smoke-os-1-ns \
-        --target-namespace cosi-e2e-claims"
+        --target-namespace cosi-e2e-claims" ARGS="-m smoke"
 ```
 
 The shared fixture validates the cluster and creates the target namespace when needed. Resource

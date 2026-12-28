@@ -1,4 +1,5 @@
 """Strict loader for the e2e test config."""
+import hashlib
 import os
 from dataclasses import dataclass, fields
 
@@ -36,6 +37,12 @@ class Config:
     driver: Driver
     controller: Controller
     smoke: Smoke
+
+
+def service_secret_name(namespace, name):
+    """Return the canonical ObjectStore-specific COSI service Secret name."""
+    digest = hashlib.sha256(f"{namespace}/{name}".encode()).hexdigest()
+    return f"svc-cosi-{namespace}-{name}-{digest[:12]}"
 
 
 def _section(raw, name, cls):

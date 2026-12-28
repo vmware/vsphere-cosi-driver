@@ -1,7 +1,6 @@
 """Reusable Supervisor fixtures for the COSI smoke scenarios."""
 
 import datetime
-import hashlib
 import json
 import os
 import textwrap
@@ -13,6 +12,7 @@ from kubernetes import client
 from kubernetes.client.rest import ApiException
 
 import e2e_wait
+from e2e_config import service_secret_name
 
 
 COSI_GROUP = "objectstorage.k8s.io"
@@ -21,9 +21,7 @@ POLICY_GROUP = "objectstorage.vsphere.vmware.com"
 POLICY_VERSION = "v1alpha1"
 POLICY_PLURAL = "objectstoreaccesspolicies"
 POLICY_NAME = "default"
-SERVICE_SECRET_PREFIX = "svc-cosi-"
 CONSUMER_USER_ID = 65534
-SERVICE_SECRET_HASH_LENGTH = 12
 
 
 @dataclass(frozen=True)
@@ -44,12 +42,6 @@ class SmokeConfig:
 class BucketAccessFixture:
     resource: dict
     secret_name: str
-
-
-def _service_secret_name(namespace, name):
-    """The collision-safe Secret name the driver reads (see store/secret_resolver.go)."""
-    digest = hashlib.sha256(f"{namespace}/{name}".encode()).hexdigest()
-    return f"{SERVICE_SECRET_PREFIX}{namespace}-{name}-{digest[:SERVICE_SECRET_HASH_LENGTH]}"
 
 
 def _env_int(name, default):
@@ -165,18 +157,15 @@ def smoke(cfg, request):
     system_namespace = (
         request.config.getoption("--system-namespace")
         or os.environ.get("COSI_SYSTEM_NAMESPACE")
+        or cfg.driver.namespace
     )
-    if not system_namespace:
-        raise pytest.UsageError(
-            "--system-namespace or COSI_SYSTEM_NAMESPACE is required for Supervisor smoke tests"
-        )
     return SmokeConfig(
         system_namespace=system_namespace,
         target_namespace=target_namespace,
         objectstore_name=objectstore_name,
         objectstore_namespace=objectstore_namespace,
         objectstore_ref=f"{objectstore_namespace}/{objectstore_name}",
-        service_secret=_service_secret_name(objectstore_namespace, objectstore_name),
+        service_secret=service_secret_name(objectstore_namespace, objectstore_name),
         driver_name=cfg.driver.name,
         consumer_image=os.environ.get("COSI_CONSUMER_IMAGE", "amazon/aws-cli:2.27.41"),
         test_pod_image=os.environ.get("COSI_TEST_POD_IMAGE", "python:3.12-slim"),

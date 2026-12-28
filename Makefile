@@ -89,10 +89,14 @@ dev-image: build
 # Python e2e suite (pip install -r test/e2e/requirements.txt once). Pass pytest arguments
 # with ARGS, e.g. make test-e2e ARGS="-k name", and pick a config with CONFIG.
 CONFIG ?= test/e2e/config/config.yaml
+PRECHECK_ARGS ?=
 
-.PHONY: test-e2e test-e2e-unit
-test-e2e:
-	pytest test/e2e --ignore=test/e2e/unit --config $(CONFIG) $(ARGS)
+.PHONY: test-e2e test-e2e-precheck test-e2e-unit
+test-e2e: test-e2e-precheck
+	pytest test/e2e --ignore=test/e2e/unit --config $(CONFIG) $(PRECHECK_ARGS) $(ARGS)
+
+test-e2e-precheck:
+	pytest test/e2e/test_prerequisites.py --config $(CONFIG) $(PRECHECK_ARGS)
 
 # The suite's own tests; no cluster needed.
 test-e2e-unit:
