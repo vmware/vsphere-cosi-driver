@@ -54,7 +54,7 @@ def probe_runner(env):
             security_context=client.V1PodSecurityContext(
                 run_as_user=CONSUMER_USER_ID, run_as_group=CONSUMER_USER_ID, fs_group=CONSUMER_USER_ID),
             containers=[client.V1Container(
-                name="probe", image=env.smoke.bootstrap_image,
+                name="probe", image=env.smoke.test_pod_image,
                 command=["/bin/sh", "-c", f"echo {script} | base64 -d > {PROBE_PATH}; exec sleep 86400"],
             )],
         )))

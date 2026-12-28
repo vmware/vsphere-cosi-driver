@@ -7,7 +7,8 @@ Integration tests for the vSphere COSI driver. Plain pytest: fixtures in `confte
 - Python 3.10 or newer, with `pip`.
 - A testbed with the driver and the upstream COSI controller deployed. The suite verifies it and never creates it. For kind, `make local-dev` creates one; it needs `docker`, `kind`, `kubectl`, `git`, `make`, `go` and the upstream COSI repo next to this one (or its path through `ARGS="-r <path>"`).
 - A kubeconfig that has the context named by `cluster.context` in the config. The current context is never used.
-- Read access to Deployments in the driver and controller namespaces and to Leases in the driver namespace.
+- Read access to Deployments in the driver and controller namespaces, to Pods and Pod logs in the
+  driver namespace, and to Leases in the driver namespace.
 
 ## Run
 

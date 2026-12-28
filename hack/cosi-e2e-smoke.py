@@ -5,11 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-import datetime
-import getpass
 import hashlib
-import hmac
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,11 +14,7 @@ import subprocess
 import sys
 import textwrap
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import Callable
 
 
@@ -32,26 +24,13 @@ POLICY_GROUP = "objectstorage.vsphere.vmware.com"
 POLICY_VERSION = "v1alpha1"
 POLICY_RESOURCE = "objectstoreaccesspolicy"
 POLICY_NAME = "default"
-ADMIN_SECRET = "vboss-admin-secret"
 DEFAULT_REGION = "us-east-1"
 DEFAULT_CONSUMER_IMAGE = "amazon/aws-cli:2.27.41"
-DEFAULT_SERVICE_USER = "svc-cosi"
 SERVICE_SECRET_HASH_LENGTH = 12
 
 
 class SmokeError(RuntimeError):
     pass
-
-
-def load_cosi_admin():
-    """Load the shared standard-library ObjectStore bootstrap helper."""
-    helper = Path(__file__).resolve().parents[1] / "test/e2e/smoke/cosi_admin.py"
-    spec = importlib.util.spec_from_file_location("cosi_admin", helper)
-    if spec is None or spec.loader is None:
-        raise SmokeError(f"cannot load COSI admin helper {helper}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class Runner:
@@ -98,149 +77,6 @@ class Runner:
         return self.run(args, check=False)
 
 
-class PortForward:
-    def __init__(self, runner: Runner, namespace: str, pod: str, remote_port: int):
-        self.process = subprocess.Popen(
-            runner.command + [
-                "port-forward", "-n", namespace, f"pod/{pod}", f"0:{remote_port}"
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        self.port = self._wait_for_port()
-
-    def _wait_for_port(self) -> int:
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                output = self.process.stdout.read() if self.process.stdout else ""
-                raise SmokeError(f"kubectl port-forward failed: {output.strip()}")
-            line = self.process.stdout.readline() if self.process.stdout else ""
-            match = re.search(r"127\.0\.0\.1:(\d+)", line)
-            if match:
-                return int(match.group(1))
-        raise SmokeError("timed out waiting for the metadata port-forward")
-
-    def stop(self) -> None:
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-
-
-class AdminClient:
-    def __init__(self, endpoint: str, access_key: str, secret_key: str):
-        self.endpoint = endpoint.rstrip("/")
-        self.access_key = access_key
-        self.secret_key = secret_key
-
-    def call(self, method: str, path: str, params: dict[str, str]) -> tuple[int, str]:
-        parsed = urllib.parse.urlsplit(self.endpoint)
-        query = urllib.parse.urlencode(sorted(params.items()), quote_via=urllib.parse.quote)
-        now = datetime.datetime.now(datetime.timezone.utc)
-        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
-        date = now.strftime("%Y%m%d")
-        region = "us-east-1"
-        service = "s3"
-        payload_hash = hashlib.sha256(b"").hexdigest()
-        headers = {
-            "host": parsed.netloc,
-            "x-amz-content-sha256": payload_hash,
-            "x-amz-date": amz_date,
-        }
-        signed_headers = ";".join(sorted(headers))
-        canonical_headers = "".join(f"{key}:{headers[key]}\n" for key in sorted(headers))
-        canonical_request = "\n".join([
-            method, path, query, canonical_headers, signed_headers, payload_hash
-        ])
-        scope = f"{date}/{region}/{service}/aws4_request"
-        string_to_sign = "\n".join([
-            "AWS4-HMAC-SHA256",
-            amz_date,
-            scope,
-            hashlib.sha256(canonical_request.encode()).hexdigest(),
-        ])
-
-        def derive(key: bytes, value: str) -> bytes:
-            return hmac.new(key, value.encode(), hashlib.sha256).digest()
-
-        signing_key = derive(
-            derive(derive(("AWS4" + self.secret_key).encode(), date), region),
-            service,
-        )
-        signing_key = derive(signing_key, "aws4_request")
-        signature = hmac.new(signing_key, string_to_sign.encode(), hashlib.sha256).hexdigest()
-        headers["authorization"] = (
-            f"AWS4-HMAC-SHA256 Credential={self.access_key}/{scope}, "
-            f"SignedHeaders={signed_headers}, Signature={signature}"
-        )
-        request = urllib.request.Request(
-            urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, query, "")),
-            method=method,
-            headers=headers,
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                return response.status, response.read().decode()
-        except urllib.error.HTTPError as error:
-            body = error.read().decode(errors="replace")
-            try:
-                message = json.loads(body).get("Message", body)
-            except json.JSONDecodeError:
-                message = body
-            raise SmokeError(
-                f"admin API {method} {path} returned {error.code}: {message}"
-            ) from error
-
-    def choose_account(self, preferred: list[str]) -> dict:
-        _, body = self.call("GET", "/admin/metadata/account", {})
-        accounts = []
-        for account_id in json.loads(body):
-            _, account_body = self.call("GET", "/admin/account", {"id": account_id})
-            details = json.loads(account_body)
-            accounts.append(details)
-            if details.get("name") in preferred:
-                return details
-        names = ", ".join(name for name in preferred if name)
-        available = ", ".join(item.get("name", "<unnamed>") for item in accounts)
-        if len(accounts) == 1:
-            return accounts[0]
-        raise SmokeError(f"no account matched [{names}]; available accounts: [{available}]")
-
-    def create_user(self, user: str, preferred: list[str]) -> tuple[str, str, str]:
-        account = self.choose_account(preferred)
-        user_id = f"{account['id']}{user}"
-        try:
-            self.call("GET", "/admin/user", {"uid": user_id})
-        except SmokeError as error:
-            if "returned 404" not in str(error):
-                raise
-        else:
-            raise SmokeError(f"IAM user {user!r} already exists without its COSI Secret")
-        _, body = self.call("PUT", "/admin/user", {
-            "uid": user_id,
-            "display-name": user,
-            "account-id": account["id"],
-            "account-root": "true",
-            "generate-key": "true",
-            "user-caps": "buckets=*;users=*;usage=read;metadata=read;zone=read",
-        })
-        keys = json.loads(body).get("keys", [])
-        if len(keys) != 1 or not keys[0].get("access_key") or not keys[0].get("secret_key"):
-            raise SmokeError("admin API did not return exactly one access key")
-        return user_id, keys[0]["access_key"], keys[0]["secret_key"]
-
-    def delete_user(self, user_id: str) -> None:
-        try:
-            self.call("DELETE", "/admin/user", {"uid": user_id})
-        except SmokeError as error:
-            if "returned 404" not in str(error):
-                raise
-
-
 @dataclass
 class Credentials:
     access_key: str
@@ -249,17 +85,6 @@ class Credentials:
     s3_endpoint: str
     region: str
     ca_cert: str = ""
-
-
-@dataclass
-class BootstrapState:
-    port_forward: PortForward
-    endpoint: str
-    admin_access_key: str
-    admin_secret_key: str
-    user_id: str
-    service_user: str = DEFAULT_SERVICE_USER
-    user_created: bool = False
 
 
 class Smoke:
@@ -289,8 +114,6 @@ class Smoke:
         self.access_secret = f"cosi-e2e-access-secret-{self.run_id}"
         self.consumer_pod = f"cosi-e2e-consumer-{self.run_id}"
         self.credentials: Credentials | None = None
-        self.bootstrap: BootstrapState | None = None
-        self.service_secret_created = False
         self.target_namespace_created = False
         self.objectstore_access_policy_created = False
         self.bucket_class_created = False
@@ -505,160 +328,30 @@ class Smoke:
             raise SmokeError(f"service Secret is missing required key: {key}")
         return base64.b64decode(encoded).decode()
 
-    def objectstore_info(self) -> tuple[str, str, str, str]:
-        objectstore = self.kube.json(["-n", self.objectstore_namespace, "get", "objectstore", self.objectstore_name])
-        self.print_json("ObjectStore object", objectstore)
-        ready = next(
-            (item for item in objectstore.get("status", {}).get("conditions", [])
-             if item.get("type") == "Ready"),
-            None,
-        )
-        if ready and ready.get("status") != "True":
-            raise SmokeError(f"ObjectStore is not Ready: {ready.get('message', '')}")
-        status = objectstore.get("status", {})
-        endpoints = status.get("internalS3Endpoint", {}).get("ips", [])
-        s3_endpoint = endpoints[0] if endpoints else status.get("externalS3Endpoint", {}).get("fqdn")
-        if not s3_endpoint:
-            raise SmokeError("ObjectStore has no S3 endpoint")
-        if "://" not in s3_endpoint:
-            s3_endpoint = f"http://{s3_endpoint}"
-        org_id = objectstore.get("spec", {}).get("org", {}).get("id", "")
-        endpoint_obj = self.kube.json([
-            "-n", self.objectstore_namespace, "get", "endpoints", "object-store-metadata-service",
-        ])
-        address = next(
-            address for subset in endpoint_obj.get("subsets", [])
-            for address in subset.get("addresses", [])
-            if address.get("targetRef", {}).get("name") and address.get("ip")
-        )
-        metadata_pod = address["targetRef"]["name"]
-        metadata_port = next(
-            port["port"]
-            for subset in endpoint_obj.get("subsets", [])
-            for port in subset.get("ports", [])
-            if port.get("port")
-        )
-        return s3_endpoint, org_id, metadata_pod, f"http://{address['ip']}:{metadata_port}"
-
-    def bootstrap_service_secret(self) -> Credentials:
-        if self.kube.exists("secret", self.service_secret, self.system_namespace):
-            secret = self.print_secret(
-                self.service_secret,
-                self.system_namespace,
-                "Existing service Secret (values redacted)",
+    def load_service_secret(self) -> Credentials:
+        if not self.kube.exists("secret", self.service_secret, self.system_namespace):
+            raise SmokeError(
+                f"required service Secret {self.system_namespace}/{self.service_secret} does not exist"
             )
-            credentials = Credentials(
-                self.secret_value(secret, "akey"),
-                self.secret_value(secret, "secret"),
-                self.secret_value(secret, "iamEndpoint"),
-                self.secret_value(secret, "s3Endpoint"),
-                self.secret_value(secret, "region") if "region" in secret.get("data", {}) else DEFAULT_REGION,
-                self.secret_value(secret, "ca.crt") if "ca.crt" in secret.get("data", {}) else "",
-            )
-            self.kv("Mode", "existing Secret (preserved)")
-            return credentials
-
-        admin_secret = self.secret(ADMIN_SECRET, self.objectstore_namespace)
-        self.print_json("vBOSS admin Secret (values redacted)", admin_secret, True)
-        admin_access = self.secret_value(admin_secret, "akey")
-        admin_secret_key = self.secret_value(admin_secret, "secret")
-        s3_endpoint, org_id, metadata_pod, cluster_iam_endpoint = self.objectstore_info()
-        port_forward = PortForward(self.kube, self.objectstore_namespace, metadata_pod, 8001)
-        endpoint = f"http://127.0.0.1:{port_forward.port}"
-        admin = AdminClient(endpoint, admin_access, admin_secret_key)
-        user = f"svc-cosi-{self.objectstore_name}"
-        preferred = [org_id, "svc-cosi", self.objectstore_name]
-        account_id = self.args.account_id
-        if not account_id:
-            account_id = admin.choose_account(preferred)["id"]
-        self.bootstrap = BootstrapState(
-            port_forward,
-            endpoint,
-            admin_access,
-            admin_secret_key,
-            "",
-            self.args.service_user,
+        secret = self.print_secret(
+            self.service_secret,
+            self.system_namespace,
+            "Service Secret (values redacted)",
         )
-        try:
-            cosi_admin = load_cosi_admin()
-            old_access = os.environ.get("AWS_ACCESS_KEY_ID")
-            old_secret = os.environ.get("AWS_SECRET_ACCESS_KEY")
-            os.environ["AWS_ACCESS_KEY_ID"] = admin_access
-            os.environ["AWS_SECRET_ACCESS_KEY"] = admin_secret_key
-            try:
-                created = cosi_admin.create(SimpleNamespace(
-                    endpoint=endpoint,
-                    account_id=account_id,
-                    user=user,
-                    service_user=self.args.service_user,
-                ))
-            finally:
-                if old_access is None:
-                    os.environ.pop("AWS_ACCESS_KEY_ID", None)
-                else:
-                    os.environ["AWS_ACCESS_KEY_ID"] = old_access
-                if old_secret is None:
-                    os.environ.pop("AWS_SECRET_ACCESS_KEY", None)
-                else:
-                    os.environ["AWS_SECRET_ACCESS_KEY"] = old_secret
-            self.bootstrap.user_id = created["user_id"]
-            self.bootstrap.user_created = True
-            self.apply_object({
-                "apiVersion": "v1",
-                "kind": "Secret",
-                "metadata": {"name": self.service_secret, "namespace": self.system_namespace},
-                "type": "Opaque",
-                "stringData": {
-                    "akey": created["access_key"],
-                    "secret": created["secret_key"],
-                    "iamEndpoint": cluster_iam_endpoint,
-                    "s3Endpoint": s3_endpoint,
-                    "region": DEFAULT_REGION,
-                },
-            }, redact_secret_data=True)
-            self.service_secret_created = True
-            self.kv("Mode", "created with cosi_admin.py")
-            return Credentials(
-                created["access_key"],
-                created["secret_key"],
-                cluster_iam_endpoint,
-                s3_endpoint,
-                DEFAULT_REGION,
-            )
-        except Exception:
-            self.cleanup_bootstrap()
-            raise
-
-    def cleanup_bootstrap(self) -> None:
-        if not self.bootstrap:
-            return
-        bootstrap = self.bootstrap
-        try:
-            if bootstrap.user_created and bootstrap.user_id:
-                cosi_admin = load_cosi_admin()
-                old_access = os.environ.get("AWS_ACCESS_KEY_ID")
-                old_secret = os.environ.get("AWS_SECRET_ACCESS_KEY")
-                os.environ["AWS_ACCESS_KEY_ID"] = bootstrap.admin_access_key
-                os.environ["AWS_SECRET_ACCESS_KEY"] = bootstrap.admin_secret_key
-                try:
-                    cosi_admin.delete(SimpleNamespace(
-                        endpoint=bootstrap.endpoint,
-                        user_id=bootstrap.user_id,
-                        service_user=bootstrap.service_user,
-                    ))
-                finally:
-                    if old_access is None:
-                        os.environ.pop("AWS_ACCESS_KEY_ID", None)
-                    else:
-                        os.environ["AWS_ACCESS_KEY_ID"] = old_access
-                    if old_secret is None:
-                        os.environ.pop("AWS_SECRET_ACCESS_KEY", None)
-                    else:
-                        os.environ["AWS_SECRET_ACCESS_KEY"] = old_secret
-        except Exception as error:
-            self.warn(f"bootstrap IAM user cleanup failed: {error}")
-        bootstrap.port_forward.stop()
-        self.bootstrap = None
+        required = {"akey", "secret", "iamEndpoint", "s3Endpoint"}
+        missing = required - set(secret.get("data", {}))
+        if missing:
+            raise SmokeError(f"service Secret is missing keys: {', '.join(sorted(missing))}")
+        credentials = Credentials(
+            self.secret_value(secret, "akey"),
+            self.secret_value(secret, "secret"),
+            self.secret_value(secret, "iamEndpoint"),
+            self.secret_value(secret, "s3Endpoint"),
+            self.secret_value(secret, "region") if "region" in secret.get("data", {}) else DEFAULT_REGION,
+            self.secret_value(secret, "ca.crt") if "ca.crt" in secret.get("data", {}) else "",
+        )
+        self.kv("Mode", "existing Secret (preserved)")
+        return credentials
 
     def driver_log_contains(self, needle: str) -> bool:
         pods = self.kube.json([
@@ -735,13 +428,9 @@ class Smoke:
             self.wait_absent(
                 POLICY_RESOURCE, self.objectstore_access_policy, self.target_namespace
             )
-        if self.service_secret_created:
-            self.delete_resource("secret", self.service_secret, self.system_namespace)
-            self.wait_secret_absent(self.service_secret, self.system_namespace, "service Secret is deleted")
         if self.target_namespace_created:
             self.delete_resource("namespace", self.target_namespace)
             self.wait_absent("namespace", self.target_namespace)
-        self.cleanup_bootstrap()
 
     def run(self) -> None:
         if not self.objectstore_name:
@@ -803,29 +492,9 @@ class Smoke:
         self.ok("preflight passed")
         self.pause()
 
-        self.phase("1/14", "Bootstrap or read service credentials")
-        explicit = any([
-            self.args.access_key, self.args.secret_key, self.args.iam_endpoint, self.args.s3_endpoint,
-            os.environ.get("COSI_ACCESS_KEY"), os.environ.get("COSI_SECRET_KEY"),
-            os.environ.get("COSI_IAM_ENDPOINT"), os.environ.get("COSI_S3_ENDPOINT"),
-        ])
-        if explicit and not self.kube.exists("secret", self.service_secret, self.system_namespace):
-            access_key = self.args.access_key or os.environ.get("COSI_ACCESS_KEY") or input("Service access key: ")
-            secret_key = self.args.secret_key or os.environ.get("COSI_SECRET_KEY") or getpass.getpass("Service secret key: ")
-            iam_endpoint = self.args.iam_endpoint or os.environ.get("COSI_IAM_ENDPOINT") or input("IAM endpoint: ")
-            s3_endpoint = self.args.s3_endpoint or os.environ.get("COSI_S3_ENDPOINT") or input("S3 endpoint: ")
-            self.credentials = Credentials(access_key, secret_key, iam_endpoint, s3_endpoint, self.args.region)
-            self.apply_object({
-                "apiVersion": "v1", "kind": "Secret",
-                "metadata": {"name": self.service_secret, "namespace": self.system_namespace},
-                "type": "Opaque",
-                "stringData": {"akey": access_key, "secret": secret_key, "iamEndpoint": iam_endpoint, "s3Endpoint": s3_endpoint, "region": self.args.region},
-            }, redact_secret_data=True)
-            self.service_secret_created = True
-            self.ok("service Secret created from supplied credentials")
-        else:
-            self.credentials = self.bootstrap_service_secret()
-            self.ok("service credentials ready")
+        self.phase("1/14", "Check the required service credentials")
+        self.credentials = self.load_service_secret()
+        self.ok("service credentials ready")
         self.kv("Access key", "provided (value hidden)")
         self.kv("IAM endpoint", self.credentials.iam_endpoint)
         self.kv("S3 endpoint", self.credentials.s3_endpoint)
@@ -980,14 +649,9 @@ sleep 3600'''
         self.pause()
 
         self.phase("14/14", "Verify final service Secret state")
-        if self.service_secret_created:
-            if self.kube.exists("secret", self.service_secret, self.system_namespace):
-                raise SmokeError("service Secret still exists after cleanup")
-            self.ok("service Secret deleted")
-        elif not self.kube.exists("secret", self.service_secret, self.system_namespace):
-            raise SmokeError("existing service Secret was deleted")
-        else:
-            self.ok("existing service Secret preserved")
+        if not self.kube.exists("secret", self.service_secret, self.system_namespace):
+            raise SmokeError("required service Secret was deleted during the demo")
+        self.ok("service Secret preserved")
         self.ok("interactive COSI end-to-end smoke test completed")
 
 
@@ -1012,21 +676,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--namespace", default=os.environ.get("COSI_TARGET_NAMESPACE", "smoke-os-1-ns"))
     parser.add_argument("--objectstore-name", default=os.environ.get("COSI_OBJECT_STORE_NAME", ""))
     parser.add_argument("--objectstore-namespace", default=os.environ.get("COSI_OBJECTSTORE_NAMESPACE"))
-    parser.add_argument("--access-key")
-    parser.add_argument("--secret-key")
-    parser.add_argument(
-        "--account-id",
-        default=os.environ.get("COSI_OBJECTSTORE_ACCOUNT_ID"),
-        help="ObjectStore account ID; if omitted, use the preferred account or the sole account",
-    )
-    parser.add_argument(
-        "--service-user",
-        default=os.environ.get("COSI_SERVICE_USER", DEFAULT_SERVICE_USER),
-        help="low-privilege ObjectStore service user created by cosi_admin.py",
-    )
-    parser.add_argument("--iam-endpoint")
-    parser.add_argument("--s3-endpoint")
-    parser.add_argument("--region", default=os.environ.get("COSI_REGION", DEFAULT_REGION))
     parser.add_argument("--consumer-image", default=os.environ.get("COSI_CONSUMER_IMAGE", DEFAULT_CONSUMER_IMAGE))
     parser.add_argument("--driver-deployment", default=os.environ.get("COSI_DRIVER_DEPLOYMENT", "vsphere-cosi-controller"))
     parser.add_argument("--driver-container", default=os.environ.get("COSI_DRIVER_CONTAINER", "vsphere-cosi-driver"))

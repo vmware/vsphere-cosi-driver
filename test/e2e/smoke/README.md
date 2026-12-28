@@ -8,7 +8,6 @@ The layout follows the resource boundary directly:
 ```text
 smoke/
 ├── conftest.py       # shared Supervisor fixtures and lifecycle helpers
-├── cosi_admin.py     # admin API bootstrap copied into the pod: creates the account root user, then the non-root svc-cosi service user (scoped policy); only that key is handed to the driver
 ├── support/          # shared helpers: probe runner, claims and accesses, policy changes, sweep
 ├── bucketclaim/      # BucketClaim and BucketClass: provisioning, Retain, claim deletion, cleanup
 ├── bucketaccess/     # BucketAccess and BucketAccessClass: permissions, shapes, resilience, isolation
@@ -37,17 +36,16 @@ The shared fixture validates the cluster and creates the target namespace when n
 fixtures and assertions live with the provisioning and BucketAccess implementations so each
 feature PR carries only its own end-to-end coverage.
 
-The admin bootstrap module has no Kubernetes or third-party dependencies because it is copied
-into the short-lived Python bootstrap pod. Its request signing, account selection, in-memory
-credential handoff, error handling, and cleanup behavior are covered by:
+The COSI driver service Secret must already exist in the configured system namespace under its
+canonical ObjectStore-specific name. A session fixture checks the required keys before running
+smoke scenarios and fails fast when the Secret is missing or incomplete. The tests leave this
+Secret in place.
+
+The reusable test helpers are covered by:
 
 ```bash
 pytest test/e2e/unit -m unit
 ```
-
-The bootstrap CLI never prints access or secret keys. It publishes them to a short-lived Secret
-through the pod ServiceAccount; the fixture reads and deletes that handoff before creating the
-driver Secret.
 
 The BucketAccess access matrix (every mode combination exercised with a real S3 workload) lives in
 `bucketaccess/`; see `bucketaccess/README.md`.
