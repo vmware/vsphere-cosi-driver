@@ -34,7 +34,9 @@ import (
 
 var (
 	// S3 bucket names: 3 to 63 characters of lowercase letters, digits, '-' and '.'.
-	bucketNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	bucketNameRE           = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	reservedBucketPrefixes = []string{"xn--", "sthree-", "amzn-s3-demo-"}
+	reservedBucketSuffixes = []string{"-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"}
 
 	// COSI builds the user name as "ba-" + UID. The IAM limit is 64 characters.
 	userNameRE = regexp.MustCompile(`^` + cositypes.UserPrefix + `[a-z0-9.-]{1,` +
@@ -48,6 +50,16 @@ func invalid(format string, args ...any) error {
 func validateBucketName(name string) error {
 	if !bucketNameRE.MatchString(name) || strings.Contains(name, "..") || net.ParseIP(name) != nil {
 		return invalid("bucket %q is not a valid S3 bucket name", name)
+	}
+	for _, prefix := range reservedBucketPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return invalid("bucket %q uses reserved S3 prefix %q", name, prefix)
+		}
+	}
+	for _, suffix := range reservedBucketSuffixes {
+		if strings.HasSuffix(name, suffix) {
+			return invalid("bucket %q uses reserved S3 suffix %q", name, suffix)
+		}
 	}
 	return nil
 }

@@ -132,6 +132,29 @@ func TestGetBucket(t *testing.T) {
 	wantCode(t, err, codes.NotFound)
 }
 
+func TestGetBucketRejectsReservedS3BucketNames(t *testing.T) {
+	reservedNames := []string{
+		"xn--bucket-name",
+		"sthree-bucket-name",
+		"amzn-s3-demo-bucket",
+		"customer-data-s3alias",
+		"customer-data--ol-s3",
+		"customer-data.mrap",
+		"customer-data--x-s3",
+		"customer-data--table-s3",
+	}
+
+	for _, name := range reservedNames {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture()
+			_, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+				BucketId: name, Parameters: testAccessParameters(),
+			})
+			wantCode(t, err, codes.InvalidArgument)
+		})
+	}
+}
+
 func TestGetAndDeleteBucketAllowUnknownParameters(t *testing.T) {
 	f := newFixture()
 	parameters := testAccessParameters()
