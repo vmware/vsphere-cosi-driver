@@ -79,12 +79,20 @@ func (s *ProvisionerServer) DriverCreateBucket(
 	}
 	defer unlock()
 
+	opts, implied, err := bucketOptions(req.GetParameters())
+	if err != nil {
+		return nil, err
+	}
+
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
 		return nil, s.fail("select backend for bucket creation", err)
 	}
-	if err := be.CreateBucket(ctx, bucket); err != nil {
+	if err := be.CreateBucket(ctx, bucket, opts); err != nil {
 		return nil, s.fail("create bucket", err)
+	}
+	if implied {
+		s.log.Infow("versioning enabled because object lock requires it", "bucket", bucket)
 	}
 	s.log.Infow("bucket is ready", "bucket", bucket)
 	return &cosi.DriverCreateBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil

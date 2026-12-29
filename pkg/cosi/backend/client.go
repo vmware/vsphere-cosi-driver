@@ -51,6 +51,7 @@ type operation string
 const (
 	operationCreateBucket     operation = "CreateBucket"
 	operationHeadBucket       operation = "HeadBucket"
+	operationPutVersioning    operation = "PutBucketVersioning"
 	operationDeleteBucket     operation = "DeleteBucket"
 	operationCreateUser       operation = "CreateUser"
 	operationDeleteUser       operation = "DeleteUser"
@@ -202,8 +203,27 @@ func (b *awsBackend) newS3(accessKey, secretKey string) *s3.Client {
 func (b *awsBackend) S3Endpoint() string { return b.cfg.S3Endpoint }
 func (b *awsBackend) Region() string     { return b.cfg.Region }
 
-func (b *awsBackend) CreateBucket(ctx context.Context, bucket string) error {
+func (b *awsBackend) CreateBucket(ctx context.Context, bucket string, opts BucketOptions) error {
+	if err := b.createBucket(ctx, bucket, opts.ObjectLock); err != nil {
+		return err
+	}
+	if !opts.Versioning {
+		return nil
+	}
+	_, err := b.s3.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
+		Bucket: aws.String(bucket),
+		VersioningConfiguration: &s3types.VersioningConfiguration{
+			Status: s3types.BucketVersioningStatusEnabled,
+		},
+	})
+	return classify(operationPutVersioning, err)
+}
+
+func (b *awsBackend) createBucket(ctx context.Context, bucket string, objectLock bool) error {
 	input := &s3.CreateBucketInput{Bucket: aws.String(bucket)}
+	if objectLock {
+		input.ObjectLockEnabledForBucket = aws.Bool(true)
+	}
 	if b.cfg.Region != "" && b.cfg.Region != "us-east-1" {
 		input.CreateBucketConfiguration = &s3types.CreateBucketConfiguration{
 			LocationConstraint: s3types.BucketLocationConstraint(b.cfg.Region),

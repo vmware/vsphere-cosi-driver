@@ -48,13 +48,24 @@ var (
 	ErrConflict = errors.New("object-store conflict")
 )
 
+// BucketOptions are the bucket features requested at creation.
+type BucketOptions struct {
+	// Versioning enables S3 versioning right after the bucket is created.
+	Versioning bool
+	// ObjectLock creates the bucket with Object Lock enabled. It can only be set at
+	// creation and never disabled.
+	ObjectLock bool
+}
+
 // ObjectStoreBackend is one object store, seen as its account root user.
 type ObjectStoreBackend interface {
 	S3Endpoint() string
 	Region() string
 
-	// CreateBucket succeeds when the account already owns the bucket.
-	CreateBucket(ctx context.Context, bucket string) error
+	// CreateBucket succeeds when the account already owns the bucket. Versioning is
+	// applied to an existing bucket too, so a retry after a partial create converges.
+	// Object Lock is not: it is only set when this call creates the bucket.
+	CreateBucket(ctx context.Context, bucket string, opts BucketOptions) error
 	// DeleteBucket never removes objects. It fails with ErrBucketNotEmpty instead.
 	DeleteBucket(ctx context.Context, bucket string) error
 	BucketExists(ctx context.Context, bucket string) (bool, error)

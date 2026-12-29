@@ -49,12 +49,14 @@ func testAccessParameters() map[string]string {
 
 // fakeBackend is an in-memory ObjectStore. calls records every mutating call in order.
 type fakeBackend struct {
-	calls    []string
-	buckets  map[string]bool
-	nonEmpty map[string]bool
-	taken    map[string]bool
-	users    map[string]*fakeUser
-	keySeq   int
+	calls   []string
+	buckets map[string]bool
+	// bucketOptions are the options each bucket was last created with.
+	bucketOptions map[string]backend.BucketOptions
+	nonEmpty      map[string]bool
+	taken         map[string]bool
+	users         map[string]*fakeUser
+	keySeq        int
 
 	// probeBad is how many probes fail with ErrBadCredentials before the key is accepted.
 	probeBad int
@@ -71,10 +73,11 @@ type fakeUser struct {
 
 func newFakeBackend() *fakeBackend {
 	return &fakeBackend{
-		buckets:  map[string]bool{testBucket: true},
-		nonEmpty: map[string]bool{},
-		taken:    map[string]bool{},
-		users:    map[string]*fakeUser{},
+		buckets:       map[string]bool{testBucket: true},
+		bucketOptions: map[string]backend.BucketOptions{},
+		nonEmpty:      map[string]bool{},
+		taken:         map[string]bool{},
+		users:         map[string]*fakeUser{},
 	}
 }
 
@@ -95,12 +98,13 @@ func (f *fakeBackend) count(prefix string) int {
 func (f *fakeBackend) S3Endpoint() string { return "https://s3.example" }
 func (f *fakeBackend) Region() string     { return "us-east-1" }
 
-func (f *fakeBackend) CreateBucket(_ context.Context, bucket string) error {
+func (f *fakeBackend) CreateBucket(_ context.Context, bucket string, opts backend.BucketOptions) error {
 	f.record("CreateBucket %s", bucket)
 	if f.taken[bucket] {
 		return backend.ErrBucketTaken
 	}
 	f.buckets[bucket] = true
+	f.bucketOptions[bucket] = opts
 	return nil
 }
 

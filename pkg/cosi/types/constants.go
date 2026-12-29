@@ -51,6 +51,14 @@ const (
 	// of the service Secret's name, so one ObjectStore can serve several projects.
 	ParameterProject = "project"
 
+	// ParameterVersioning enables S3 versioning on the bucket when "true".
+	ParameterVersioning = "versioning"
+
+	// ParameterObjectLock creates the bucket with S3 Object Lock enabled when "true".
+	// Object Lock needs versioning, so it turns versioning on unless the class
+	// sets versioning to "false", which is rejected.
+	ParameterObjectLock = "objectLock"
+
 	// ParameterObjectStoreType names the kind of object store behind the class.
 	// A class without it is a vSAN class.
 	ParameterObjectStoreType = "objectStoreType"

@@ -93,12 +93,31 @@ func TestValidateParameters(t *testing.T) {
 		{name: "unknown parameter", parameters: map[string]string{"objectStore": store, "quota": "100Gi"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateParameters(test.parameters)
+			err := validateParameters(test.parameters, nil)
 			if test.ok && err != nil {
 				t.Fatalf("valid parameters rejected: %v", err)
 			}
 			if !test.ok && status.Code(err) != codes.InvalidArgument {
 				t.Fatalf("code = %v (%v), want %v", status.Code(err), err, codes.InvalidArgument)
+			}
+		})
+	}
+}
+
+func TestUnsupportedParameterListsTheAcceptedNames(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra map[string]bool
+		want  string
+	}{
+		{"bucket class", bucketClassParameters,
+			`accepted are ["objectLock" "objectStore" "objectStoreType" "project" "versioning"]`},
+		{"access class", nil, `accepted are ["objectStore" "objectStoreType" "project"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateParameters(map[string]string{"quota": "100Gi"}, tc.extra)
+			if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want InvalidArgument containing %q", err, tc.want)
 			}
 		})
 	}
