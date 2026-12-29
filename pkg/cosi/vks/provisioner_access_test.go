@@ -31,18 +31,26 @@ import (
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
 
 const (
 	testAccessUID            = "44444444-4444-4444-4444-444444444444"
 	testAccountID            = accountPrefix + testAccessUID
 	testSupervisorAccessName = testClusterUID + "-" + testAccessUID
+	testSupervisorSecretName = testClusterUID + "-app.keys"
 )
+
+// guestObjects is the guest access and the guest Bucket that it lists.
+func guestObjects() []client.Object {
+	return []client.Object{guestAccess(), guestBucket(testGuestUID)}
+}
 
 func guestAccess() *cosiv1alpha2.BucketAccess {
 	return &cosiv1alpha2.BucketAccess{
 		ObjectMeta: metav1.ObjectMeta{Name: "access", Namespace: "app", UID: testAccessUID},
 		Spec: cosiv1alpha2.BucketAccessSpec{
+			BucketClaims:          []cosiv1alpha2.BucketClaimAccess{{BucketClaimName: "claim", AccessSecretName: "keys"}},
 			BucketAccessClassName: "access-class",
 			Protocol:              cosiv1alpha2.ObjectProtocolS3,
 		},
@@ -59,7 +67,7 @@ func grantedAccessSpec() cosiv1alpha2.BucketAccessSpec {
 				ObjectData:     cosiv1alpha2.BucketAccessModeReadOnly,
 				ObjectMetadata: cosiv1alpha2.BucketAccessModeReadWrite,
 			},
-			AccessSecretName: testSupervisorAccessName,
+			AccessSecretName: testSupervisorSecretName,
 		}},
 		BucketAccessClassName: "access-class",
 		Protocol:              cosiv1alpha2.ObjectProtocolS3,
@@ -85,7 +93,7 @@ func provisionedSupervisorAccess() *cosiv1alpha2.BucketAccess {
 }
 
 func accessSecret(data map[string]string) *corev1.Secret {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testSupervisorAccessName, Namespace: testHostingNS}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testSupervisorSecretName, Namespace: testHostingNS}}
 	secret.Data = map[string][]byte{}
 	for k, v := range data {
 		secret.Data[k] = []byte(v)
@@ -152,31 +160,31 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 	}{
 		{
 			name:       "returns the credentials once the Supervisor access is ready",
-			guest:      []client.Object{guestAccess()},
+			guest:      guestObjects(),
 			supervisor: ready,
 			want:       codes.OK,
 		},
 		{
 			name:       "returns the credentials when the Supervisor access reports only the Provisioned condition",
-			guest:      []client.Object{guestAccess()},
+			guest:      guestObjects(),
 			supervisor: []client.Object{provisionedSupervisorAccess(), accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)},
 			want:       codes.OK,
 		},
 		{
 			name:       "creates the access and retries until ready",
-			guest:      []client.Object{guestAccess()},
+			guest:      guestObjects(),
 			supervisor: []client.Object{readySupervisorClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:       "waits while the Supervisor access is not ready",
-			guest:      []client.Object{guestAccess()},
+			guest:      guestObjects(),
 			supervisor: []client.Object{supervisorAccess(false), accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:  "waits while the Supervisor access reports an error",
-			guest: []client.Object{guestAccess()},
+			guest: guestObjects(),
 			supervisor: []client.Object{func() client.Object {
 				a := supervisorAccess(true)
 				a.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("failed")}
@@ -186,19 +194,19 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 		},
 		{
 			name:       "waits while the access secret is missing",
-			guest:      []client.Object{guestAccess()},
+			guest:      guestObjects(),
 			supervisor: []client.Object{supervisorAccess(true), readySupervisorClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:       "waits while the access secret has no credentials",
-			guest:      []client.Object{guestAccess()},
+			guest:      guestObjects(),
 			supervisor: []client.Object{supervisorAccess(true), accessSecret(nil), readySupervisorClaim(), supervisorBucket(s3Info)},
 			want:       codes.Unavailable,
 		},
 		{
 			name:       "the Supervisor claim for the bucket is missing",
-			guest:      []client.Object{guestAccess()},
+			guest:      guestObjects(),
 			supervisor: []client.Object{supervisorAccess(true), accessSecret(s3Credentials)},
 			want:       codes.NotFound,
 		},
@@ -209,29 +217,29 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 		},
 		{
 			name:  "service account authentication",
-			guest: []client.Object{guestAccess()},
+			guest: guestObjects(),
 			mutate: func(r *cosi.DriverGrantBucketAccessRequest) {
 				r.AuthenticationType = &cosi.AuthenticationType{Type: cosi.AuthenticationType_SERVICE_ACCOUNT}
 			},
 			want: codes.InvalidArgument,
 		},
 		{
-			name:  "more than one bucket",
-			guest: []client.Object{guestAccess()},
+			name:  "the same bucket twice",
+			guest: guestObjects(),
 			mutate: func(r *cosi.DriverGrantBucketAccessRequest) {
 				r.Buckets = append(r.Buckets, r.Buckets[0])
 			},
-			want: codes.OutOfRange,
+			want: codes.InvalidArgument,
 		},
 		{
 			name:   "bad account",
-			guest:  []client.Object{guestAccess()},
+			guest:  guestObjects(),
 			mutate: func(r *cosi.DriverGrantBucketAccessRequest) { r.AccountId = "other" },
 			want:   codes.InvalidArgument,
 		},
 		{
 			name:   "bad bucket ID",
-			guest:  []client.Object{guestAccess()},
+			guest:  guestObjects(),
 			mutate: func(r *cosi.DriverGrantBucketAccessRequest) { r.Buckets[0].BucketId = "other" },
 			want:   codes.InvalidArgument,
 		},
@@ -261,7 +269,7 @@ func TestDriverGrantBucketAccess(t *testing.T) {
 }
 
 func TestDriverGrantBucketAccessCreatesTheSupervisorCopy(t *testing.T) {
-	f := newFixture(t, []client.Object{guestAccess()}, []client.Object{readySupervisorClaim(), supervisorBucket(s3Info)})
+	f := newFixture(t, guestObjects(), []client.Object{readySupervisorClaim(), supervisorBucket(s3Info)})
 	_, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
 	wantCode(t, err, codes.Unavailable)
 
@@ -275,7 +283,7 @@ func TestDriverGrantBucketAccessCreatesTheSupervisorCopy(t *testing.T) {
 	}
 	want := cosiv1alpha2.BucketClaimAccess{
 		BucketClaimName:  testSupervisorClaimName,
-		AccessSecretName: testSupervisorAccessName,
+		AccessSecretName: testSupervisorSecretName,
 		AccessModes: cosiv1alpha2.BucketAccessModes{
 			ObjectData:     cosiv1alpha2.BucketAccessModeReadOnly,
 			ObjectMetadata: cosiv1alpha2.BucketAccessModeReadWrite,
@@ -327,12 +335,13 @@ func TestDriverGrantBucketAccessRejectsAnAccessMadeForAnotherGrant(t *testing.T)
 			s.BucketClaims = append(s.BucketClaims, s.BucketClaims[0])
 		}},
 		{"no claims", func(s *cosiv1alpha2.BucketAccessSpec) { s.BucketClaims = nil }},
+		{"another secret name", func(s *cosiv1alpha2.BucketAccessSpec) { s.BucketClaims[0].AccessSecretName = "other-secret" }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			existing := supervisorAccess(true)
 			tc.change(&existing.Spec)
-			f := newFixture(t, []client.Object{guestAccess()},
+			f := newFixture(t, guestObjects(),
 				[]client.Object{existing, accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)})
 
 			resp, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
@@ -347,7 +356,7 @@ func TestDriverGrantBucketAccessRejectsAnAccessMadeForAnotherGrant(t *testing.T)
 func TestDriverGrantBucketAccessShowsTheSupervisorError(t *testing.T) {
 	failed := supervisorAccess(true)
 	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("no access policy for the object store")}
-	f := newFixture(t, []client.Object{guestAccess()},
+	f := newFixture(t, guestObjects(),
 		[]client.Object{failed, accessSecret(s3Credentials), readySupervisorClaim(), supervisorBucket(s3Info)})
 
 	_, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
@@ -408,4 +417,168 @@ func TestFindBucketAccessIgnoresOtherAccesses(t *testing.T) {
 	f := newFixture(t, []client.Object{other}, nil)
 	_, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
 	wantCode(t, err, codes.NotFound)
+}
+
+const (
+	testSecondGuestUID        = "7cb84202-5d85-4d33-9633-998f6e27eb8d"
+	testSecondBucketID        = guestBucketPrefix + testSecondGuestUID
+	testSecondSupervisorClaim = testClusterUID + "-" + testSecondGuestUID
+	testSecondSupBucket       = "supervisor-bucket-2"
+	testSecondSecretName      = testClusterUID + "-app.keys2"
+)
+
+// twoBucketGuest is the guest access that lists two claims, and the guest Buckets of both.
+func twoBucketGuest() []client.Object {
+	access := guestAccess()
+	access.Spec.BucketClaims = append(access.Spec.BucketClaims,
+		cosiv1alpha2.BucketClaimAccess{BucketClaimName: "claim2", AccessSecretName: "keys2"})
+	second := guestBucket(testSecondGuestUID)
+	second.Name = testSecondBucketID
+	second.Spec.BucketClaimRef.Name = "claim2"
+	return []client.Object{access, guestBucket(testGuestUID), second}
+}
+
+// twoBucketSupervisor is the Supervisor side of twoBucketGuest: both claims, both buckets, and the
+// Secret of each entry.
+func twoBucketSupervisor() []client.Object {
+	claim := readySupervisorClaim()
+	claim.Name = testSecondSupervisorClaim
+	claim.Status.BoundBucketName = testSecondSupBucket
+	bucket := supervisorBucket(map[string]string{
+		string(cosiv1alpha2.BucketInfoVar_S3_BucketName):      "real-bucket-2",
+		string(cosiv1alpha2.BucketInfoVar_S3_AddressingStyle): "virtual",
+	})
+	bucket.Name = testSecondSupBucket
+	secret := accessSecret(s3Credentials)
+	secret.Name = testSecondSecretName
+	return []client.Object{readySupervisorClaim(), supervisorBucket(s3Info), claim, bucket, accessSecret(s3Credentials), secret}
+}
+
+func twoBucketRequest() *cosi.DriverGrantBucketAccessRequest {
+	req := grantRequest()
+	req.Buckets = append(req.Buckets, &cosi.DriverGrantBucketAccessRequest_AccessRequestedBucket{
+		BucketId:             testSecondBucketID,
+		ObjectDataAccessMode: &cosi.AccessMode{Mode: cosi.AccessMode_WRITE_ONLY},
+	})
+	return req
+}
+
+func twoBucketSupervisorAccess() *cosiv1alpha2.BucketAccess {
+	access := supervisorAccess(true)
+	access.Spec.BucketClaims = append(access.Spec.BucketClaims, cosiv1alpha2.BucketClaimAccess{
+		BucketClaimName:  testSecondSupervisorClaim,
+		AccessModes:      cosiv1alpha2.BucketAccessModes{ObjectData: cosiv1alpha2.BucketAccessModeWriteOnly},
+		AccessSecretName: testSecondSecretName,
+	})
+	return access
+}
+
+func TestDriverGrantBucketAccessSeveralBuckets(t *testing.T) {
+	f := newFixture(t, twoBucketGuest(), append(twoBucketSupervisor(), twoBucketSupervisorAccess()))
+
+	resp, err := f.p.DriverGrantBucketAccess(context.Background(), twoBucketRequest())
+	if err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	if got := resp.GetCredentials().GetS3(); got.GetAccessKeyId() != "key-id" || got.GetAccessSecretKey() != "secret-key" {
+		t.Fatalf("credentials = %v", got)
+	}
+	got := resp.GetBuckets()
+	if len(got) != 2 {
+		t.Fatalf("buckets = %v, want two", got)
+	}
+	want := []struct {
+		id, name string
+		style    cosi.S3AddressingStyle_Style
+	}{
+		{testBucketID, "real-bucket", cosi.S3AddressingStyle_PATH},
+		{testSecondBucketID, "real-bucket-2", cosi.S3AddressingStyle_VIRTUAL},
+	}
+	for i, w := range want {
+		s3 := got[i].GetBucketInfo().GetS3()
+		if got[i].GetBucketId() != w.id || s3.GetBucketName() != w.name || s3.GetAddressingStyle().GetStyle() != w.style {
+			t.Fatalf("bucket %d = %v, want %+v", i, got[i], w)
+		}
+	}
+}
+
+func TestDriverGrantBucketAccessCreatesAnEntryPerBucket(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, twoBucketGuest(), twoBucketSupervisor()[:4])
+
+	_, err := f.p.DriverGrantBucketAccess(ctx, twoBucketRequest())
+	wantCode(t, err, codes.Unavailable)
+
+	got := &cosiv1alpha2.BucketAccess{}
+	if err := f.supervisor.Get(ctx, client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorAccessName}, got); err != nil {
+		t.Fatalf("Supervisor access: %v", err)
+	}
+	want := twoBucketSupervisorAccess().Spec.BucketClaims
+	if len(got.Spec.BucketClaims) != len(want) {
+		t.Fatalf("bucket claims = %+v, want %+v", got.Spec.BucketClaims, want)
+	}
+	for i := range want {
+		if got.Spec.BucketClaims[i] != want[i] {
+			t.Fatalf("entry %d = %+v, want %+v", i, got.Spec.BucketClaims[i], want[i])
+		}
+	}
+
+	// A retry that lists the buckets in another order finds the copy that already exists.
+	req := twoBucketRequest()
+	req.Buckets[0], req.Buckets[1] = req.Buckets[1], req.Buckets[0]
+	_, err = f.p.DriverGrantBucketAccess(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+}
+
+func TestDriverGrantBucketAccessRejectsABadBucketList(t *testing.T) {
+	tooMany := func(r *cosi.DriverGrantBucketAccessRequest) {
+		for len(r.Buckets) <= cositypes.MaxBucketsPerAccess {
+			r.Buckets = append(r.Buckets, r.Buckets[0])
+		}
+	}
+	tests := []struct {
+		name   string
+		guest  func() []client.Object
+		mutate func(*cosi.DriverGrantBucketAccessRequest)
+		want   codes.Code
+	}{
+		{"no buckets", twoBucketGuest, func(r *cosi.DriverGrantBucketAccessRequest) { r.Buckets = nil }, codes.InvalidArgument},
+		{"more buckets than an access may have", twoBucketGuest, tooMany, codes.InvalidArgument},
+		{"the access does not list the claim of the bucket", func() []client.Object {
+			objs := twoBucketGuest()
+			access := objs[0].(*cosiv1alpha2.BucketAccess)
+			access.Spec.BucketClaims = access.Spec.BucketClaims[:1]
+			return objs
+		}, nil, codes.FailedPrecondition},
+		{"the bucket belongs to another claim", func() []client.Object {
+			objs := twoBucketGuest()
+			objs[2].(*cosiv1alpha2.Bucket).Spec.BucketClaimRef.UID = testGuestUID
+			return objs
+		}, nil, codes.FailedPrecondition},
+		{"the claim is in another namespace", func() []client.Object {
+			objs := twoBucketGuest()
+			objs[2].(*cosiv1alpha2.Bucket).Spec.BucketClaimRef.Namespace = "other"
+			return objs
+		}, nil, codes.FailedPrecondition},
+		{"the secret name is too long once prefixed", func() []client.Object {
+			objs := twoBucketGuest()
+			objs[0].(*cosiv1alpha2.BucketAccess).Spec.BucketClaims[1].AccessSecretName = strings.Repeat("a", 240)
+			return objs
+		}, nil, codes.InvalidArgument},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, tc.guest(), twoBucketSupervisor())
+			req := twoBucketRequest()
+			if tc.mutate != nil {
+				tc.mutate(req)
+			}
+			_, err := f.p.DriverGrantBucketAccess(context.Background(), req)
+			wantCode(t, err, tc.want)
+			list := &cosiv1alpha2.BucketAccessList{}
+			if err := f.supervisor.List(context.Background(), list); err != nil || len(list.Items) != 0 {
+				t.Fatalf("no Supervisor access should be created, got %d (err=%v)", len(list.Items), err)
+			}
+		})
+	}
 }

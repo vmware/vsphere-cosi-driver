@@ -65,6 +65,26 @@ func (n supervisorNamer) name(guestUID types.UID) (string, error) {
 	return string(n.cluster.UID) + "-" + string(guestUID), nil
 }
 
+// errAccessSecretName reports a guest access Secret name that does not make a valid
+// Supervisor Secret name.
+var errAccessSecretName = errors.New("the Supervisor access Secret name is not valid")
+
+// accessSecretName returns the Supervisor Secret name for the access Secret that a guest
+// BucketAccess entry names: the cluster UID, the guest namespace and the guest name.
+// Namespaces can reuse a guest name, so the namespace keeps their Secrets apart. A period
+// separates the namespace from the guest name because a namespace cannot contain one and a
+// Secret name can, so no two (namespace, name) pairs give the same Supervisor name.
+func (n supervisorNamer) accessSecretName(guestNamespace, guestName string) (string, error) {
+	if err := validateUID("cluster UID", n.cluster.UID); err != nil {
+		return "", err
+	}
+	name := string(n.cluster.UID) + "-" + guestNamespace + "." + guestName
+	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+		return "", fmt.Errorf("%w: %s", errAccessSecretName, strings.Join(errs, "; "))
+	}
+	return name, nil
+}
+
 // objectMeta returns the metadata for guest's copy in the hosting namespace. It
 // sets no owner references, and records the guest name as an annotation because
 // it can exceed the label value limit.

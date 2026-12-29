@@ -19,6 +19,7 @@ package vks
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
+	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/vks/config"
 )
 
@@ -46,11 +48,10 @@ func accessUID(account string) (types.UID, error) {
 	return types.UID(uid), nil
 }
 
-// supervisorBucketAccess returns the Supervisor copy of a guest BucketAccess for one
-// Supervisor claim. The access Secret has the name of the copy, which is unique
-// in the hosting namespace.
-func (n supervisorNamer) supervisorBucketAccess(guest *cosiv1alpha2.BucketAccess, claimName string,
-	modes cosiv1alpha2.BucketAccessModes) (*cosiv1alpha2.BucketAccess, error) {
+// supervisorBucketAccess returns the Supervisor copy of a guest BucketAccess with one
+// entry in claims for each Supervisor claim it grants access to.
+func (n supervisorNamer) supervisorBucketAccess(guest *cosiv1alpha2.BucketAccess,
+	claims []cosiv1alpha2.BucketClaimAccess) (*cosiv1alpha2.BucketAccess, error) {
 	meta, err := n.objectMeta(guest)
 	if err != nil {
 		return nil, err
@@ -58,11 +59,7 @@ func (n supervisorNamer) supervisorBucketAccess(guest *cosiv1alpha2.BucketAccess
 	return &cosiv1alpha2.BucketAccess{
 		ObjectMeta: meta,
 		Spec: cosiv1alpha2.BucketAccessSpec{
-			BucketClaims: []cosiv1alpha2.BucketClaimAccess{{
-				BucketClaimName:  claimName,
-				AccessModes:      modes,
-				AccessSecretName: meta.Name,
-			}},
+			BucketClaims:          claims,
 			BucketAccessClassName: guest.Spec.BucketAccessClassName,
 			Protocol:              guest.Spec.Protocol,
 		},
@@ -108,9 +105,10 @@ func (p *Provisioner) DriverGenerateBucketAccessId(_ context.Context,
 	return &cosi.DriverGenerateBucketAccessIdResponse{AccountId: req.GetAccountName()}, nil
 }
 
-// DriverGrantBucketAccess creates the Supervisor BucketAccess for the guest one
-// and returns the credentials the Supervisor issued. It returns Unavailable
-// until the Supervisor has issued them, so the sidecar retries.
+// DriverGrantBucketAccess creates the Supervisor BucketAccess for the guest one,
+// with an entry for each requested bucket, and returns the credentials the
+// Supervisor issued. It returns Unavailable until the Supervisor has issued
+// them, so the sidecar retries.
 func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	req *cosi.DriverGrantBucketAccessRequest) (*cosi.DriverGrantBucketAccessResponse, error) {
 	if err := checkS3Key(req.GetProtocol(), req.GetAuthenticationType()); err != nil {
@@ -120,23 +118,20 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if len(req.GetBuckets()) != 1 {
-		return nil, status.Error(codes.OutOfRange, "access to more than one bucket in one account is not supported")
-	}
-	requested := req.GetBuckets()[0]
-	claimName, err := p.supervisorClaimName(requested.GetBucketId())
-	if err != nil {
-		return nil, err
+	buckets := req.GetBuckets()
+	if len(buckets) == 0 || len(buckets) > cositypes.MaxBucketsPerAccess {
+		return nil, status.Errorf(codes.InvalidArgument, "an access needs between 1 and %d buckets",
+			cositypes.MaxBucketsPerAccess)
 	}
 	guest, err := p.guest.FindBucketAccess(ctx, uid)
 	if err != nil {
 		return nil, guestReadError(err, "bucket access")
 	}
-	supervisorAccess, err := p.namer.supervisorBucketAccess(guest, claimName, cosiv1alpha2.BucketAccessModes{
-		ObjectData:     apiAccessMode(requested.GetObjectDataAccessMode()),
-		ObjectMetadata: apiAccessMode(requested.GetObjectMetadataAccessMode()),
-		BucketMetadata: apiAccessMode(requested.GetBucketMetadataAccessMode()),
-	})
+	claims, err := p.supervisorClaimAccesses(ctx, guest, buckets)
+	if err != nil {
+		return nil, err
+	}
+	supervisorAccess, err := p.namer.supervisorBucketAccess(guest, claims)
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket access")
 	}
@@ -153,19 +148,93 @@ func (p *Provisioner) DriverGrantBucketAccess(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	info, err := p.supervisorBucketInfo(ctx, claimName)
-	if err != nil {
-		return nil, err
+	granted := make([]*cosi.DriverGrantBucketAccessResponse_AccessGrantedBucket, 0, len(buckets))
+	for _, requested := range buckets {
+		claimName, err := p.supervisorClaimName(requested.GetBucketId())
+		if err != nil {
+			return nil, err
+		}
+		info, err := p.supervisorBucketInfo(ctx, claimName)
+		if err != nil {
+			return nil, err
+		}
+		granted = append(granted, &cosi.DriverGrantBucketAccessResponse_AccessGrantedBucket{
+			BucketId: requested.GetBucketId(), BucketInfo: info,
+		})
 	}
 	p.log.Infow("bucket access is ready", "access", supervisorAccess.Name)
-	return &cosi.DriverGrantBucketAccessResponse{
-		Buckets:     []*cosi.DriverGrantBucketAccessResponse_AccessGrantedBucket{{BucketId: requested.GetBucketId(), BucketInfo: info}},
-		Credentials: creds,
-	}, nil
+	return &cosi.DriverGrantBucketAccessResponse{Buckets: granted, Credentials: creds}, nil
+}
+
+// supervisorClaimAccesses returns the entries of the Supervisor access for the requested
+// buckets, ordered by claim name so that a repeated grant builds the same list.
+func (p *Provisioner) supervisorClaimAccesses(ctx context.Context, guest *cosiv1alpha2.BucketAccess,
+	buckets []*cosi.DriverGrantBucketAccessRequest_AccessRequestedBucket) ([]cosiv1alpha2.BucketClaimAccess, error) {
+	claims := make([]cosiv1alpha2.BucketClaimAccess, 0, len(buckets))
+	seen := make(map[string]bool, len(buckets))
+	for _, requested := range buckets {
+		claimName, err := p.supervisorClaimName(requested.GetBucketId())
+		if err != nil {
+			return nil, err
+		}
+		if seen[claimName] {
+			return nil, status.Error(codes.InvalidArgument, "a bucket is listed twice")
+		}
+		seen[claimName] = true
+		secretName, err := p.supervisorSecretName(ctx, guest, requested.GetBucketId())
+		if err != nil {
+			return nil, err
+		}
+		claims = append(claims, cosiv1alpha2.BucketClaimAccess{
+			BucketClaimName: claimName,
+			AccessModes: cosiv1alpha2.BucketAccessModes{
+				ObjectData:     apiAccessMode(requested.GetObjectDataAccessMode()),
+				ObjectMetadata: apiAccessMode(requested.GetObjectMetadataAccessMode()),
+				BucketMetadata: apiAccessMode(requested.GetBucketMetadataAccessMode()),
+			},
+			AccessSecretName: secretName,
+		})
+	}
+	slices.SortFunc(claims, func(a, b cosiv1alpha2.BucketClaimAccess) int {
+		return strings.Compare(a.BucketClaimName, b.BucketClaimName)
+	})
+	return claims, nil
+}
+
+// supervisorSecretName returns the Supervisor Secret name for the access Secret that the
+// guest access names for the claim behind bucketID.
+func (p *Provisioner) supervisorSecretName(ctx context.Context, guest *cosiv1alpha2.BucketAccess,
+	bucketID string) (string, error) {
+	uid, err := claimUID(bucketID)
+	if err != nil {
+		return "", status.Error(codes.InvalidArgument, err.Error())
+	}
+	ref, err := p.guestBucketRef(ctx, bucketID, uid)
+	if err != nil {
+		return "", err
+	}
+	if ref.Namespace != guest.Namespace {
+		return "", status.Error(codes.FailedPrecondition, "the bucket claim is not in the namespace of the bucket access")
+	}
+	for _, entry := range guest.Spec.BucketClaims {
+		if entry.BucketClaimName != ref.Name {
+			continue
+		}
+		name, err := p.namer.accessSecretName(guest.Namespace, entry.AccessSecretName)
+		if errors.Is(err, errAccessSecretName) {
+			return "", status.Error(codes.InvalidArgument,
+				"the access secret name is too long or invalid once the Supervisor prefixes it with the cluster UID and the namespace")
+		}
+		if err != nil {
+			return "", status.Error(codes.Internal, "unable to name the Supervisor access secret")
+		}
+		return name, nil
+	}
+	return "", status.Error(codes.FailedPrecondition, "the bucket access does not list the claim of the bucket")
 }
 
 // checkExistingAccess returns nil if the Supervisor access that already has the
-// name of want was made for the same claim, modes, class and protocol, and
+// name of want was made for the same claims, modes, Secret names, class and protocol, and
 // AlreadyExists if it was made for something else, so that the credentials of
 // another grant are never returned.
 func (p *Provisioner) checkExistingAccess(ctx context.Context, want *cosiv1alpha2.BucketAccess) error {
@@ -183,13 +252,22 @@ func (p *Provisioner) checkExistingAccess(ctx context.Context, want *cosiv1alpha
 }
 
 // sameAccessRequest reports whether two Supervisor access specs ask for the
-// same grant. want holds exactly one claim, as supervisorBucketAccess builds it.
+// same grant, whatever the order of their claims.
 func sameAccessRequest(have, want cosiv1alpha2.BucketAccessSpec) bool {
-	return have.BucketAccessClassName == want.BucketAccessClassName &&
-		have.Protocol == want.Protocol &&
-		len(have.BucketClaims) == 1 &&
-		have.BucketClaims[0].BucketClaimName == want.BucketClaims[0].BucketClaimName &&
-		have.BucketClaims[0].AccessModes == want.BucketClaims[0].AccessModes
+	if have.BucketAccessClassName != want.BucketAccessClassName || have.Protocol != want.Protocol ||
+		len(have.BucketClaims) != len(want.BucketClaims) {
+		return false
+	}
+	wanted := make(map[string]cosiv1alpha2.BucketClaimAccess, len(want.BucketClaims))
+	for _, claim := range want.BucketClaims {
+		wanted[claim.BucketClaimName] = claim
+	}
+	for _, claim := range have.BucketClaims {
+		if w, ok := wanted[claim.BucketClaimName]; !ok || w != claim {
+			return false
+		}
+	}
+	return true
 }
 
 // DriverRevokeBucketAccess deletes the Supervisor BucketAccess. It returns

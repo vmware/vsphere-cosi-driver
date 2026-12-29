@@ -17,6 +17,7 @@ limitations under the License.
 package vks
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -335,5 +336,44 @@ func TestSupervisorNamerObjectMetaErrors(t *testing.T) {
 			}
 			wantErrContains(t, err, tc.wantErr...)
 		})
+	}
+}
+
+func TestAccessSecretName(t *testing.T) {
+	namer, err := newSupervisorNamer(config.ClusterIdentity{Namespace: "hosting", UID: testClusterUID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name      string
+		namespace string
+		secret    string
+		want      string
+		wantErr   bool
+	}{
+		{"prefixes the cluster UID and the namespace", "app", "keys", testClusterUID + "-app.keys", false},
+		{"keeps periods and hyphens", "my-app", "keys.v1", testClusterUID + "-my-app.keys.v1", false},
+		{"the same name in another namespace differs", "billing", "keys", testClusterUID + "-billing.keys", false},
+		{"a hyphenated namespace and a hyphenated name do not collide with a shorter namespace", "a-b", "c", testClusterUID + "-a-b.c", false},
+		{"a shorter namespace with a longer name", "a", "b-c", testClusterUID + "-a.b-c", false},
+		{"is too long", "app", strings.Repeat("a", 253), "", true},
+		{"is not a name", "app", "Keys", "", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := namer.accessSecretName(tc.namespace, tc.secret)
+			if tc.wantErr {
+				if !errors.Is(err, errAccessSecretName) {
+					t.Fatalf("error = %v, want errAccessSecretName", err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("name = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := (supervisorNamer{}).accessSecretName("app", "keys"); err == nil {
+		t.Fatal("a namer without a cluster UID must not name a Secret")
 	}
 }

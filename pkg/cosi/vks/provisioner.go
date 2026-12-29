@@ -186,16 +186,28 @@ func (p *Provisioner) supervisorClaimName(bucketID string) (string, error) {
 	return claimName, nil
 }
 
-// guestClaim returns the guest claim that the guest Bucket bucketName belongs to.
-func (p *Provisioner) guestClaim(ctx context.Context, bucketName string,
-	uid types.UID) (*cosiv1alpha2.BucketClaim, error) {
+// guestBucketRef returns the claim reference of the guest Bucket bucketName, which must
+// belong to the claim uid.
+func (p *Provisioner) guestBucketRef(ctx context.Context, bucketName string,
+	uid types.UID) (cosiv1alpha2.BucketClaimReference, error) {
 	bucket, err := p.guest.GetBucket(ctx, bucketName)
 	if err != nil {
-		return nil, guestReadError(err, "bucket")
+		return cosiv1alpha2.BucketClaimReference{}, guestReadError(err, "bucket")
 	}
 	ref := bucket.Spec.BucketClaimRef
 	if ref.UID != uid {
-		return nil, status.Error(codes.FailedPrecondition, "the bucket does not belong to the claim its name refers to")
+		return cosiv1alpha2.BucketClaimReference{},
+			status.Error(codes.FailedPrecondition, "the bucket does not belong to the claim its name refers to")
+	}
+	return ref, nil
+}
+
+// guestClaim returns the guest claim that the guest Bucket bucketName belongs to.
+func (p *Provisioner) guestClaim(ctx context.Context, bucketName string,
+	uid types.UID) (*cosiv1alpha2.BucketClaim, error) {
+	ref, err := p.guestBucketRef(ctx, bucketName, uid)
+	if err != nil {
+		return nil, err
 	}
 	claim, err := p.guest.GetBucketClaim(ctx, ref.Namespace, ref.Name)
 	if err != nil {
