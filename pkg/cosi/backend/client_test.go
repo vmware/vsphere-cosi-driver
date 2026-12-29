@@ -178,7 +178,7 @@ func TestCreateBucketUsesRegionConstraint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := be.CreateBucket(context.Background(), "reports"); err != nil {
+	if err := be.CreateBucket(context.Background(), "reports", BucketOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(body, "<LocationConstraint>eu-west-1</LocationConstraint>") {
@@ -202,7 +202,7 @@ func TestCreateBucketAcceptsGenericAlreadyExistsWhenOwned(t *testing.T) {
 	}))
 	defer closeServer()
 
-	if err := be.CreateBucket(context.Background(), "reports"); err != nil {
+	if err := be.CreateBucket(context.Background(), "reports", BucketOptions{}); err != nil {
 		t.Fatalf("same-owner generic conflict should be idempotent: %v", err)
 	}
 }

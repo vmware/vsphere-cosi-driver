@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/backend"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/policy"
 	cositypes "sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/types"
 )
@@ -79,19 +80,34 @@ var knownParameters = map[string]bool{
 	cositypes.ParameterProject:         true,
 }
 
-// validateParameters rejects every class parameter except the ones the driver knows.
+// bucketClassParameters are the parameters a BucketClass accepts on top of the
+// known ones.
+var bucketClassParameters = map[string]bool{
+	cositypes.ParameterVersioning: true,
+	cositypes.ParameterObjectLock: true,
+}
+
+// validateParameters rejects every class parameter except the ones the driver knows
+// and the extra ones the caller allows.
 // The backend supports neither ACLs nor encryption, so a request for them must fail loudly.
-func validateParameters(parameters map[string]string) error {
+func validateParameters(parameters map[string]string, extra map[string]bool) error {
 	var unknown []string
 	for key := range parameters {
-		if !knownParameters[key] {
+		if !knownParameters[key] && !extra[key] {
 			unknown = append(unknown, key)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return invalid("unsupported parameters %v, accepted are %q, %q and %q", unknown,
-			cositypes.ParameterObjectStore, cositypes.ParameterObjectStoreType, cositypes.ParameterProject)
+		accepted := make([]string, 0, len(knownParameters)+len(extra))
+		for key := range knownParameters {
+			accepted = append(accepted, key)
+		}
+		for key := range extra {
+			accepted = append(accepted, key)
+		}
+		sort.Strings(accepted)
+		return invalid("unsupported parameters %v, accepted are %q", unknown, accepted)
 	}
 	if objectStore := strings.TrimSpace(parameters[cositypes.ParameterObjectStore]); objectStore != "" {
 		if err := validateObjectStoreRef(objectStore); err != nil {
@@ -123,7 +139,10 @@ func validateProject(project string) error {
 }
 
 func validateBucketClassParameters(parameters map[string]string) error {
-	if err := validateParameters(parameters); err != nil {
+	if err := validateParameters(parameters, bucketClassParameters); err != nil {
+		return err
+	}
+	if _, _, err := bucketOptions(parameters); err != nil {
 		return err
 	}
 	if strings.TrimSpace(parameters[cositypes.ParameterObjectStore]) == "" {
@@ -132,8 +151,42 @@ func validateBucketClassParameters(parameters map[string]string) error {
 	return nil
 }
 
+// bucketOptions reads the bucket features from class parameters. implied reports that
+// versioning was turned on only because Object Lock needs it.
+func bucketOptions(parameters map[string]string) (opts backend.BucketOptions, implied bool, err error) {
+	if opts.Versioning, err = boolParameter(parameters, cositypes.ParameterVersioning); err != nil {
+		return backend.BucketOptions{}, false, err
+	}
+	if opts.ObjectLock, err = boolParameter(parameters, cositypes.ParameterObjectLock); err != nil {
+		return backend.BucketOptions{}, false, err
+	}
+	if !opts.ObjectLock || opts.Versioning {
+		return opts, false, nil
+	}
+	if _, set := parameters[cositypes.ParameterVersioning]; set {
+		return backend.BucketOptions{}, false, invalid("parameter %q is %q, but %q needs versioning",
+			cositypes.ParameterVersioning, "false", cositypes.ParameterObjectLock)
+	}
+	opts.Versioning = true
+	return opts, true, nil
+}
+
+func boolParameter(parameters map[string]string, key string) (bool, error) {
+	value, ok := parameters[key]
+	if !ok {
+		return false, nil
+	}
+	switch strings.TrimSpace(value) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, invalid("parameter %q must be %q or %q, got %q", key, "true", "false", value)
+}
+
 func validateAccessClassParameters(parameters map[string]string) error {
-	if err := validateParameters(parameters); err != nil {
+	if err := validateParameters(parameters, nil); err != nil {
 		return err
 	}
 	if strings.TrimSpace(parameters[cositypes.ParameterObjectStore]) == "" {

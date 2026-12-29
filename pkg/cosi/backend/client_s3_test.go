@@ -78,7 +78,7 @@ func writeEmptyListing(w http.ResponseWriter) {
 
 // s3Request is what a fake S3 endpoint saw for one request.
 type s3Request struct {
-	method, path, rawQuery, authorization, body string
+	method, path, rawQuery, authorization, body, objectLock string
 }
 
 // s3Requests records the requests an S3 handler receives. The server goroutine
@@ -93,6 +93,7 @@ func (s *s3Requests) record(r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.list = append(s.list, s3Request{
+		objectLock:    r.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"),
 		method:        r.Method,
 		path:          r.URL.Path,
 		rawQuery:      r.URL.RawQuery,
@@ -182,7 +183,7 @@ func TestCreateBucketOutcomes(t *testing.T) {
 				}
 			}))
 
-			err := be.CreateBucket(context.Background(), "reports")
+			err := be.CreateBucket(context.Background(), "reports", BucketOptions{})
 			if tc.wantErr == nil {
 				if err != nil {
 					t.Fatalf("CreateBucket: %v", err)
@@ -219,7 +220,7 @@ func TestCreateBucketSendsLocationConstraintOutsideUSEast1(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			}))
 
-			if err := be.CreateBucket(context.Background(), "reports"); err != nil {
+			if err := be.CreateBucket(context.Background(), "reports", BucketOptions{}); err != nil {
 				t.Fatalf("CreateBucket: %v", err)
 			}
 			requests := seen.all()

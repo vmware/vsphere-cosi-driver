@@ -26,6 +26,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
+	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/backend"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/store"
 )
 
@@ -41,11 +42,11 @@ type faultyBackend struct {
 	onProbe func()
 }
 
-func (b *faultyBackend) CreateBucket(ctx context.Context, bucket string) error {
+func (b *faultyBackend) CreateBucket(ctx context.Context, bucket string, opts backend.BucketOptions) error {
 	if err := b.faults["CreateBucket"]; err != nil {
 		return err
 	}
-	return b.fakeBackend.CreateBucket(ctx, bucket)
+	return b.fakeBackend.CreateBucket(ctx, bucket, opts)
 }
 
 func (b *faultyBackend) DeleteBucket(ctx context.Context, bucket string) error {
