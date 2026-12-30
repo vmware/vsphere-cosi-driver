@@ -73,6 +73,7 @@ func TestGracefulStopForcesStopAfterTimeout(t *testing.T) {
 	server := grpc.NewServer()
 	started := make(chan struct{})
 	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
 	server.RegisterService(&grpc.ServiceDesc{
 		ServiceName: "test.Blocking",
 		Methods: []grpc.MethodDesc{{
@@ -83,8 +84,12 @@ func TestGracefulStopForcesStopAfterTimeout(t *testing.T) {
 					return nil, err
 				}
 				close(started)
-				<-release
-				return &emptypb.Empty{}, nil
+				select {
+				case <-ctx.Done():
+					return nil, status.Error(codes.Canceled, ctx.Err().Error())
+				case <-release:
+					return &emptypb.Empty{}, nil
+				}
 			},
 		}},
 	}, nil)
@@ -110,23 +115,28 @@ func TestGracefulStopForcesStopAfterTimeout(t *testing.T) {
 
 	stopped := make(chan struct{})
 	go func() {
-		gracefulStop(server, 10*time.Millisecond)
+		gracefulStop(server, 100*time.Millisecond)
 		close(stopped)
 	}()
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("gracefulStop did not force-stop the server")
 	}
-	close(release)
 	select {
-	case <-callErr:
-	case <-time.After(time.Second):
-		t.Fatal("blocking RPC did not finish after release")
+	case err := <-callErr:
+		if err == nil {
+			t.Fatal("blocking RPC completed normally after forced server stop")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocking RPC did not finish after forced server stop")
 	}
 	select {
-	case <-serveErr:
-	case <-time.After(time.Second):
+	case err := <-serveErr:
+		if err != nil {
+			t.Fatalf("gRPC server returned an error after stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
 		t.Fatal("gRPC server did not stop")
 	}
 }
