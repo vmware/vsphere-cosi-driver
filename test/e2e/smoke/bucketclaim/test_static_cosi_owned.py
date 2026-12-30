@@ -1,4 +1,4 @@
-"""Adopt a retained COSI-created bucket in its original Supervisor namespace."""
+"""Adopt retained COSI buckets and external buckets in an allowed ObjectStore."""
 
 import base64
 import hashlib
@@ -17,7 +17,7 @@ from smoke.support.k8s import delete_custom, get_custom, wait_custom_deleted, wa
 from smoke.support.modes import DATA_RO, DATA_RW, DATA_WO
 from smoke.support.resources import bucket_access
 from smoke.support.workload import (
-    bodies, close_probe_runner, delete_object, get_object, put_object,
+    bodies, close_probe_runner, delete_object, empty_bucket, get_object, put_object,
     request as s3_request, run_probe, statuses,
 )
 
@@ -225,3 +225,107 @@ def test_static_claim_reuses_cosi_created_bucket_in_same_project(env, deletion_p
                 _wait_deleted(env, "bucketclasses", names["class"])
         finally:
             close_probe_runner(project_env)
+
+
+def test_external_static_bucket_in_allowed_objectstore(env):
+    """Adopt a non-COSI bucket in an ObjectStore already allowed by the namespace OSAP."""
+    labels = env.core_v1.read_namespace(env.namespace).metadata.labels or {}
+    project_label = os.environ.get("COSI_PROJECT_LABEL", "vmware-system-vcf/project-id")
+    project = labels.get(project_label, "")
+    service_secret = _project_secret_name(env.smoke, project)
+    service = env.core_v1.read_namespaced_secret(service_secret, env.smoke.system_namespace)
+    admin_secret = env.core_v1.read_namespaced_secret("vboss-admin-secret", env.smoke.objectstore_namespace)
+    admin_data = admin_secret.data or {}
+    if not {"akey", "secret"}.issubset(admin_data):
+        pytest.fail("vBOSS admin Secret is missing S3 credentials", pytrace=False)
+    s3_endpoint = base64.b64decode(service.data["s3Endpoint"]).decode()
+    if s3_endpoint.startswith("https://"):
+        pytest.skip("the smoke S3 probe does not yet support HTTPS endpoints")
+
+    project_env = replace(env, smoke=replace(env.smoke, service_secret=service_secret), probe_pod="")
+    admin = {
+        "AWS_ACCESS_KEY_ID": base64.b64decode(admin_data["akey"]).decode(),
+        "AWS_SECRET_ACCESS_KEY": base64.b64decode(admin_data["secret"]).decode(),
+        "AWS_ENDPOINT_URL": s3_endpoint,
+    }
+    suffix = uuid.uuid4().hex[:12]
+    backend = f"partner-static-{suffix}"
+    names = {kind: f"pytest-cosi-external-{kind}-{suffix[:8]}" for kind in ("bucket", "claim", "access-class", "secret")}
+    key = f"pytest-cosi-external-{suffix}.txt"
+    payload = "external static bucket in an allowed ObjectStore\n"
+    parameters = {"objectStore": env.smoke.objectstore_ref}
+    if project:
+        parameters["project"] = project
+
+    backend_created = bucket_created = claim_created = access_class_created = False
+
+    try:
+        created = run_probe(project_env, "exec", {"admin": admin}, [
+            s3_request("create", "admin", "PUT", f"/{backend}"),
+        ])
+        assert statuses(created)["create"] in (200, 204)
+        backend_created = True
+
+        env.custom_objects.create_cluster_custom_object(GROUP, VERSION, "bucketaccessclasses", {
+            "apiVersion": f"{GROUP}/{VERSION}", "kind": "BucketAccessClass",
+            "metadata": {"name": names["access-class"]},
+            "spec": {"driverName": env.smoke.driver_name, "authenticationType": "Key", "parameters": parameters},
+        })
+        access_class_created = True
+        env.custom_objects.create_cluster_custom_object(GROUP, VERSION, "buckets", {
+            "apiVersion": f"{GROUP}/{VERSION}", "kind": "Bucket",
+            "metadata": {"name": names["bucket"]},
+            "spec": {"driverName": env.smoke.driver_name, "deletionPolicy": "Delete",
+                     "parameters": parameters, "protocols": ["S3"], "existingBucketID": backend,
+                     "bucketClaimRef": {"name": names["claim"], "namespace": env.namespace}},
+        })
+        bucket_created = True
+        env.custom_objects.create_namespaced_custom_object(GROUP, VERSION, env.namespace, "bucketclaims", {
+            "apiVersion": f"{GROUP}/{VERSION}", "kind": "BucketClaim",
+            "metadata": {"name": names["claim"], "namespace": env.namespace},
+            "spec": {"existingBucketName": names["bucket"], "protocols": ["S3"]},
+        })
+        claim_created = True
+        wait_ready(env.custom_objects, "bucketclaims", names["claim"], env.namespace,
+                   "external static BucketClaim", env.smoke.timeout)
+
+        with bucket_access(env, [(names["claim"], names["secret"], DATA_RW)],
+                           access_class=names["access-class"]):
+            credentials = read_credentials(env, names["secret"])
+            result = run_probe(env, "exec", {"workload": credentials}, [
+                put_object("put", "workload", backend, key=key, body=payload),
+                get_object("get", "workload", backend, key=key),
+                delete_object("clean", "workload", backend, key=key),
+            ])
+            assert statuses(result)["put"] == 200
+            assert statuses(result)["get"] == 200
+            assert bodies(result)["get"] == payload
+            assert statuses(result)["clean"] in (200, 204)
+
+        delete_custom(env.custom_objects, "bucketclaims", names["claim"], env.namespace)
+        _wait_deleted(env, "bucketclaims", names["claim"], env.namespace)
+        claim_created = False
+        _wait_deleted(env, "buckets", names["bucket"])
+        bucket_created = False
+        result = run_probe(project_env, "exec", {"admin": admin}, [
+            s3_request("head-deleted", "admin", "HEAD", f"/{backend}"),
+        ])
+        assert statuses(result)["head-deleted"] == 404
+        backend_created = False
+    finally:
+        if claim_created:
+            delete_custom(env.custom_objects, "bucketclaims", names["claim"], env.namespace)
+            _wait_deleted(env, "bucketclaims", names["claim"], env.namespace)
+        if bucket_created:
+            _delete_test_bucket(env, names["bucket"])
+        if backend_created:
+            empty_bucket(project_env, admin, backend)
+            result = run_probe(project_env, "exec", {"admin": admin}, [
+                s3_request("delete-backend", "admin", "DELETE", f"/{backend}"),
+            ])
+            if statuses(result)["delete-backend"] not in (200, 204, 404):
+                raise RuntimeError(f"external test bucket cleanup returned {statuses(result)}")
+        if access_class_created:
+            delete_custom(env.custom_objects, "bucketaccessclasses", names["access-class"])
+            _wait_deleted(env, "bucketaccessclasses", names["access-class"])
+        close_probe_runner(project_env)

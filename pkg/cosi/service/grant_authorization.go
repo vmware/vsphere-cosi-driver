@@ -67,12 +67,21 @@ func (a *bucketClaimAuthorizer) AuthorizeStaticLookup(ctx context.Context, bucke
 	if adopted.GetUID() == "" || ref["namespace"] == "" || ref["name"] == "" {
 		return status.Error(codes.FailedPrecondition, "static Bucket has no UID or claim reference")
 	}
+	driver, _, _ := unstructured.NestedString(adopted.Object, "spec", "driverName")
+	if driver != cositypes.Name {
+		return status.Error(codes.FailedPrecondition, "static Bucket is not owned by this COSI driver")
+	}
 	if err := a.authorizeBucketObject(ctx, adopted, parameters); err != nil {
 		return err
 	}
 	before, err := a.buckets.Get(ctx, bucketID, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		// The ObjectStoreAccessPolicy authorization above covers every valid
+		// backend bucket name in this ObjectStore, including external buckets.
+		return nil
+	}
 	if err != nil {
-		return status.Errorf(codes.Unavailable, "unable to read retained source Bucket: %v", err)
+		return status.Errorf(codes.Unavailable, "unable to read static bucket provenance: %v", err)
 	}
 	if before.GetUID() == "" || before.GetResourceVersion() == "" {
 		return status.Error(codes.FailedPrecondition, "retained source Bucket has no UID or resource version")
@@ -224,24 +233,28 @@ func (a *bucketClaimAuthorizer) AuthorizeGrant(ctx context.Context, account stri
 		if bucket.GetDeletionTimestamp() != nil || ref["name"] != claimName || ref["namespace"] != access.GetNamespace() || ref["uid"] != string(claim.GetUID()) || actualID != bucketID {
 			return status.Error(codes.FailedPrecondition, "Bucket identity does not match its claim and backend ID")
 		}
+		if err := a.authorizeBucketObject(ctx, bucket, parameters); err != nil {
+			return err
+		}
 		staticID, _, _ := unstructured.NestedString(bucket.Object, "spec", "existingBucketID")
 		if staticID != "" {
 			if staticID != bucketID {
 				return status.Error(codes.FailedPrecondition, "static Bucket ID does not match its recorded backend ID")
 			}
-			if err := a.authorizeStaticSource(ctx, bucket, staticID, access.GetNamespace(), parameters); err != nil {
-				return err
-			}
 			source, err := a.buckets.Get(ctx, staticID, metav1.GetOptions{})
-			if err != nil {
-				return status.Errorf(codes.Unavailable, "unable to read retained source binding: %v", err)
+			if apierrors.IsNotFound(err) {
+				// ObjectStore authorization above also permits external static
+				// bucket names that have no COSI source Bucket.
+			} else if err != nil {
+				return status.Errorf(codes.Unavailable, "unable to read static bucket provenance: %v", err)
+			} else {
+				if err := a.authorizeStaticSource(ctx, bucket, staticID, access.GetNamespace(), parameters); err != nil {
+					return err
+				}
+				if bucket.GetUID() == "" || source.GetAnnotations()[staticBindingAnnotation] != bucket.GetName()+"/"+string(bucket.GetUID()) {
+					return status.Error(codes.FailedPrecondition, "static Bucket does not hold the retained source binding")
+				}
 			}
-			if bucket.GetUID() == "" || source.GetAnnotations()[staticBindingAnnotation] != bucket.GetName()+"/"+string(bucket.GetUID()) {
-				return status.Error(codes.FailedPrecondition, "static Bucket does not hold the retained source binding")
-			}
-		}
-		if err := a.authorizeBucketObject(ctx, bucket, parameters); err != nil {
-			return err
 		}
 	}
 	return nil

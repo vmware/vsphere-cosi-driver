@@ -90,15 +90,15 @@ func (s *ProvisionerServer) DriverCreateBucket(
 	return &cosi.DriverCreateBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil
 }
 
-// DriverGetBucket reports a statically provisioned COSI-owned bucket after the
-// source and its prospective claim have been authorized.
+// DriverGetBucket reports a statically provisioned bucket after its source or
+// namespace policy and prospective claim have been authorized.
 func (s *ProvisionerServer) DriverGetBucket(
 	ctx context.Context,
 	req *cosi.DriverGetBucketRequest) (
 	*cosi.DriverGetBucketResponse, error) {
 
 	bucket := req.GetBucketId()
-	if err := validateManagedBucket(bucket); err != nil {
+	if err := validateBucketIdentifier(bucket); err != nil {
 		return nil, err
 	}
 	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
@@ -138,15 +138,15 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	*cosi.DriverDeleteBucketResponse, error) {
 
 	bucket := req.GetBucketId()
-	if err := validateManagedBucketCleanup(bucket); err != nil {
+	if err := validateBucketIdentifier(bucket); err != nil {
 		return nil, err
 	}
 	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
-	// Cleanup validates the managed bucket ID and store reference, but does not
-	// re-authorize through ObjectStoreAccessPolicy. That policy may be gone or
-	// narrowed while the bucket is being deleted.
+	// Cleanup validates the identifier and store reference, then authorizes the
+	// exact dynamic or static Bucket being finalized. Namespace policy may be
+	// gone or narrowed after deletion starts.
 
 	unlock, err := s.locks.lockContext(ctx, "bucket/"+bucket)
 	if err != nil {

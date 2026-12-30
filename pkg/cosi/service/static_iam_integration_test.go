@@ -228,6 +228,121 @@ func (f *staticIAMFixture) markStaticDeleting(t *testing.T) {
 	}
 }
 
+func (f *staticIAMFixture) configureExternalStaticBucket(t *testing.T, bucketID string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := f.client.Resource(bucketGVR).Delete(ctx, testBucket, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	static, err := f.client.Resource(bucketGVR).Get(ctx, "static-bucket", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(static.Object, bucketID, "spec", "existingBucketID"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(static.Object, bucketID, "status", "bucketID"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Resource(bucketGVR).Update(ctx, static, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	accessGVR := schema.GroupVersionResource{Group: "objectstorage.k8s.io", Version: "v1alpha2", Resource: "bucketaccesses"}
+	access, err := f.client.Resource(accessGVR).Namespace("consumer").Get(ctx, "access", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accessed, _, _ := unstructured.NestedSlice(access.Object, "status", "accessedBuckets")
+	entry := accessed[0].(map[string]interface{})
+	entry["bucketID"] = bucketID
+	if err := unstructured.SetNestedSlice(access.Object, accessed, "status", "accessedBuckets"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.Resource(accessGVR).Namespace("consumer").Update(ctx, access, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.s3.mu.Lock()
+	f.s3.buckets[bucketID] = true
+	f.s3.mu.Unlock()
+}
+
+func TestExternalStaticIAMUsesObjectStorePolicyAndDeletesOnlyWhenAuthorized(t *testing.T) {
+	const externalBucket = "partner-archive"
+
+	t.Run("bucket name in listed ObjectStore is permitted", func(t *testing.T) {
+		f := newStaticIAMFixture(t)
+		f.configureExternalStaticBucket(t, externalBucket)
+		_, err := f.server.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{BucketId: externalBucket, Parameters: f.params})
+		if err != nil {
+			t.Fatalf("external bucket name in allowed ObjectStore was denied: %v", err)
+		}
+	})
+
+	t.Run("external bucket grant is scoped and Delete retries", func(t *testing.T) {
+		f := newStaticIAMFixture(t)
+		f.configureExternalStaticBucket(t, externalBucket)
+		if _, err := f.server.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{BucketId: externalBucket, Parameters: f.params}); err != nil {
+			t.Fatalf("listed external lookup: %v", err)
+		}
+		grant := grantRequest(cosi.AccessMode_READ_WRITE)
+		grant.Buckets[0].BucketId = externalBucket
+		grant.Parameters = f.params
+		if _, err := f.server.DriverGrantBucketAccess(context.Background(), grant); err != nil {
+			t.Fatalf("listed external grant: %v", err)
+		}
+		doc, ok := f.iam.Policy(testUser, cositypes.AccessPolicyName)
+		if !ok || !strings.Contains(doc, "arn:aws:s3:::"+externalBucket) || strings.Contains(doc, "arn:aws:s3:::"+testBucket) {
+			t.Fatalf("IAM policy is not scoped to the external bucket: %s", doc)
+		}
+
+		f.s3.setNonEmpty(externalBucket, true)
+		f.markStaticDeleting(t)
+		deleteReq := &cosi.DriverDeleteBucketRequest{BucketId: externalBucket, Parameters: f.params}
+		_, err := f.server.DriverDeleteBucket(context.Background(), deleteReq)
+		wantCode(t, err, codes.FailedPrecondition)
+		if exists, _ := f.s3.snapshot(externalBucket); !exists {
+			t.Fatal("non-empty external bucket was deleted")
+		}
+
+		f.s3.setNonEmpty(externalBucket, false)
+		if _, err := f.server.DriverDeleteBucket(context.Background(), deleteReq); err != nil {
+			t.Fatalf("retry Delete after emptying external bucket: %v", err)
+		}
+		if exists, deletes := f.s3.snapshot(externalBucket); exists || deletes != 2 {
+			t.Fatalf("Delete retry result: exists=%v delete attempts=%d", exists, deletes)
+		}
+	})
+
+	t.Run("bucket in ObjectStore outside policy is denied", func(t *testing.T) {
+		f := newStaticIAMFixture(t)
+		f.configureExternalStaticBucket(t, externalBucket)
+		policy, err := f.client.Resource(objectStoreAccessPolicyGVR).Namespace("consumer").Get(
+			context.Background(), "default", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedSlice(policy.Object, []interface{}{
+			map[string]interface{}{"name": "store-b", "namespace": "stores"},
+		}, "spec", "allowedObjectStore"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.client.Resource(objectStoreAccessPolicyGVR).Namespace("consumer").Update(
+			context.Background(), policy, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.server.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+			BucketId: externalBucket, Parameters: f.params,
+		})
+		wantCode(t, err, codes.PermissionDenied)
+		if len(f.iam.Calls()) != 0 {
+			t.Fatal("external bucket outside the authorized ObjectStore reached IAM")
+		}
+		if exists, deletes := f.s3.snapshot(externalBucket); !exists || deletes != 0 {
+			t.Fatalf("denied external bucket was mutated: exists=%v deletes=%d", exists, deletes)
+		}
+	})
+}
+
 func TestStaticIAMLifecycleAuthorizationRetryRevokeAndDeletion(t *testing.T) {
 	f := newStaticIAMFixture(t)
 	f.createRetainedSource(t)
@@ -587,11 +702,6 @@ func TestStaticIAMLookupFailsClosedOnInvalidOrUnavailableResources(t *testing.T)
 				t.Fatal(err)
 			}
 		}},
-		{name: "source Bucket missing", want: codes.Unavailable, mutate: func(t *testing.T, f *staticIAMFixture) {
-			if err := f.client.Resource(bucketGVR).Delete(context.Background(), testBucket, metav1.DeleteOptions{}); err != nil {
-				t.Fatal(err)
-			}
-		}},
 		{name: "source resource version missing", want: codes.FailedPrecondition, mutate: func(t *testing.T, f *staticIAMFixture) {
 			mutateIAMBucket(t, f, testBucket, func(b *unstructured.Unstructured) { b.SetResourceVersion("") })
 		}},
@@ -814,11 +924,6 @@ func TestStaticIAMDeletionFailsClosedOnIdentityAndAPIErrors(t *testing.T) {
 		mutate func(t *testing.T, f *staticIAMFixture)
 		want   codes.Code
 	}{
-		{name: "source missing", want: codes.Unavailable, mutate: func(t *testing.T, f *staticIAMFixture) {
-			if err := f.client.Resource(bucketGVR).Delete(context.Background(), testBucket, metav1.DeleteOptions{}); err != nil {
-				t.Fatal(err)
-			}
-		}},
 		{name: "source ID changed", want: codes.FailedPrecondition, mutate: func(t *testing.T, f *staticIAMFixture) {
 			mutateIAMBucket(t, f, testBucket, func(b *unstructured.Unstructured) {
 				_ = unstructured.SetNestedField(b.Object, "bc-other", "status", "bucketID")

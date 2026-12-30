@@ -33,6 +33,12 @@ import (
 // already absent before it allows the original Bucket to finalize.
 func (a *bucketClaimAuthorizer) AuthorizeDelete(ctx context.Context, bucketID string, parameters map[string]string) (bool, error) {
 	source, err := a.buckets.Get(ctx, bucketID, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if err := a.authorizeExternalStaticDelete(ctx, bucketID, parameters); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
 	if err != nil {
 		return false, status.Errorf(codes.Unavailable, "unable to read original Bucket for deletion: %v", err)
 	}
@@ -106,4 +112,53 @@ func (a *bucketClaimAuthorizer) AuthorizeDelete(ctx context.Context, bucketID st
 		}
 	}
 	return false, nil
+}
+
+func (a *bucketClaimAuthorizer) authorizeExternalStaticDelete(ctx context.Context, bucketID string, parameters map[string]string) error {
+	var deleting *unstructured.Unstructured
+	for next := ""; ; {
+		page, err := a.buckets.List(ctx, metav1.ListOptions{Limit: 500, Continue: next})
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "unable to list static Buckets for deletion: %v", err)
+		}
+		for i := range page.Items {
+			item := &page.Items[i]
+			id, _, _ := unstructured.NestedString(item.Object, "spec", "existingBucketID")
+			p, _, _ := unstructured.NestedStringMap(item.Object, "spec", "parameters")
+			if id != bucketID || p[cositypes.ParameterObjectStore] != parameters[cositypes.ParameterObjectStore] ||
+				strings.TrimSpace(p[cositypes.ParameterProject]) != strings.TrimSpace(parameters[cositypes.ParameterProject]) {
+				continue
+			}
+			if deleting != nil {
+				return status.Error(codes.FailedPrecondition, "more than one static Bucket references this backend bucket")
+			}
+			deleting = item.DeepCopy()
+		}
+		next = page.GetContinue()
+		if next == "" {
+			break
+		}
+	}
+	if deleting == nil {
+		return status.Error(codes.FailedPrecondition, "no static Bucket authorizes deletion of this backend bucket")
+	}
+	ref, _, _ := unstructured.NestedStringMap(deleting.Object, "spec", "bucketClaimRef")
+	id, _, _ := unstructured.NestedString(deleting.Object, "status", "bucketID")
+	deletionPolicy, _, _ := unstructured.NestedString(deleting.Object, "spec", "deletionPolicy")
+	driver, _, _ := unstructured.NestedString(deleting.Object, "spec", "driverName")
+	_, claimDeleting := deleting.GetAnnotations()["objectstorage.k8.io/bucketclaim-being-deleted"]
+	if deleting.GetUID() == "" || deleting.GetDeletionTimestamp() == nil || ref["name"] == "" || ref["namespace"] == "" ||
+		id != bucketID || deletionPolicy != "Delete" || driver != cositypes.Name || !claimDeleting {
+		return status.Error(codes.FailedPrecondition, "static Bucket is not in an authorized Delete finalization")
+	}
+	if project := strings.TrimSpace(parameters[cositypes.ParameterProject]); project != "" {
+		namespace, err := a.namespaces.Get(ctx, ref["namespace"], metav1.GetOptions{})
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "unable to read static Bucket namespace %q: %v", ref["namespace"], err)
+		}
+		if namespace.GetLabels()[a.projectLabel] != project {
+			return status.Error(codes.PermissionDenied, "static Bucket namespace is not in the requested project")
+		}
+	}
+	return nil
 }

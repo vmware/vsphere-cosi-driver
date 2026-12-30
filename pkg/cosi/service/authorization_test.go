@@ -199,3 +199,29 @@ func TestBucketClaimAuthorizerUsesConfiguredProjectLabel(t *testing.T) {
 		t.Fatalf("unconfigured project label: %v", got)
 	}
 }
+
+func TestPolicyAllowsStaticBucketsForEveryListedObjectStore(t *testing.T) {
+	policy := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "objectstorage.vsphere.vmware.com/v1alpha1",
+		"kind":       "ObjectStoreAccessPolicy",
+		"metadata":   map[string]interface{}{"name": "default", "namespace": "team-a"},
+		"spec": map[string]interface{}{
+			"allowedObjectStore": []interface{}{map[string]interface{}{"namespace": "stores", "name": "store-a"}},
+		},
+	}}
+	for _, tc := range []struct {
+		name        string
+		objectStore string
+		want        bool
+	}{
+		{name: "listed store permits any bucket name", objectStore: "stores/store-a", want: true},
+		{name: "unlisted store is denied", objectStore: "stores/store-b"},
+		{name: "empty store is denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := policyAllowsObjectStore(policy, tc.objectStore); got != tc.want {
+				t.Fatalf("policyAllowsObjectStore = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
