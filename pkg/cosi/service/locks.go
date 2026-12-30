@@ -40,6 +40,12 @@ type keyedEntry struct {
 // lockContext waits until the key is free or ctx is canceled. It returns the
 // function that releases the key after a successful acquisition.
 func (k *keyedMutex) lockContext(ctx context.Context, key string) (unlock func(), err error) {
+	return k.lockContextWithAcquireHook(ctx, key, nil)
+}
+
+// lockContextWithAcquireHook is used by tests to synchronize with the point after a
+// caller takes the key and before cancellation is checked again.
+func (k *keyedMutex) lockContextWithAcquireHook(ctx context.Context, key string, afterAcquire func()) (unlock func(), err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -62,6 +68,9 @@ func (k *keyedMutex) lockContext(ctx context.Context, key string) (unlock func()
 		k.release(key, entry)
 		return nil, ctx.Err()
 	case <-entry.gate:
+		if afterAcquire != nil {
+			afterAcquire()
+		}
 		if err := ctx.Err(); err != nil {
 			entry.gate <- struct{}{}
 			k.release(key, entry)
