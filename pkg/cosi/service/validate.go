@@ -47,9 +47,18 @@ func invalid(format string, args ...any) error {
 	return status.Errorf(codes.InvalidArgument, format, args...)
 }
 
-func validateBucketName(name string) error {
+// validateBucketIdentifier accepts the pre-existing syntax for operations on
+// already provisioned buckets, so a new naming rule cannot block cleanup.
+func validateBucketIdentifier(name string) error {
 	if !bucketNameRE.MatchString(name) || strings.Contains(name, "..") || net.ParseIP(name) != nil {
 		return invalid("bucket %q is not a valid S3 bucket name", name)
+	}
+	return nil
+}
+
+func validateBucketName(name string) error {
+	if err := validateBucketIdentifier(name); err != nil {
+		return err
 	}
 	for _, prefix := range reservedBucketPrefixes {
 		if strings.HasPrefix(name, prefix) {
@@ -64,10 +73,20 @@ func validateBucketName(name string) error {
 	return nil
 }
 
-// validateManagedBucket also requires the bc- prefix. The driver creates and deletes
-// only buckets it named, so a statically provisioned bucket is never deleted by it.
+// validateManagedBucket also requires the bc- prefix. The prefix alone does not
+// prove that a bucket was created by this driver.
 func validateManagedBucket(name string) error {
 	if err := validateBucketName(name); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(name, cositypes.BucketPrefix) {
+		return invalid("bucket %q does not start with %q", name, cositypes.BucketPrefix)
+	}
+	return nil
+}
+
+func validateManagedBucketCleanup(name string) error {
+	if err := validateBucketIdentifier(name); err != nil {
 		return err
 	}
 	if !strings.HasPrefix(name, cositypes.BucketPrefix) {
@@ -211,7 +230,7 @@ func bucketAccesses(buckets []*cosi.DriverGrantBucketAccessRequest_AccessRequest
 	accesses := make([]policy.BucketAccess, 0, len(buckets))
 	for _, bucket := range buckets {
 		id := bucket.GetBucketId()
-		if err := validateBucketName(id); err != nil {
+		if err := validateBucketIdentifier(id); err != nil {
 			return nil, err
 		}
 		if seen[id] {
@@ -249,7 +268,7 @@ func revokedBucketIDs(buckets []*cosi.DriverRevokeBucketAccessRequest_AccessedBu
 	ids := make([]string, 0, len(buckets))
 	for _, bucket := range buckets {
 		id := bucket.GetBucketId()
-		if err := validateBucketName(id); err != nil {
+		if err := validateBucketIdentifier(id); err != nil {
 			return nil, err
 		}
 		if seen[id] {

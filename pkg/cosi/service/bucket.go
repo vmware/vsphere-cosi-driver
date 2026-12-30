@@ -90,26 +90,30 @@ func (s *ProvisionerServer) DriverCreateBucket(
 	return &cosi.DriverCreateBucketResponse{BucketInfo: bucketInfo(be, bucket)}, nil
 }
 
-// DriverGetBucket reports a statically provisioned bucket. Any valid bucket name
-// is allowed; existence is verified against the selected ObjectStore.
-// Dynamic bucket authorization is enforced during Generate/Create/Grant, while
-// static buckets have no COSI Bucket object to authorize against.
-//
-// TODO: Validate the wildcard s3:ListBucket permission against the object store and narrow
-// it if static-bucket existence can be checked without exposing every bucket.
+// DriverGetBucket reports a statically provisioned COSI-owned bucket after the
+// source and its prospective claim have been authorized.
 func (s *ProvisionerServer) DriverGetBucket(
 	ctx context.Context,
 	req *cosi.DriverGetBucketRequest) (
 	*cosi.DriverGetBucketResponse, error) {
 
 	bucket := req.GetBucketId()
-	if err := validateBucketName(bucket); err != nil {
+	if err := validateManagedBucket(bucket); err != nil {
 		return nil, err
 	}
 	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
 		return nil, err
 	}
 	if err := validateProtocols(req.GetProtocols()); err != nil {
+		return nil, err
+	}
+	authorizer, ok := s.authorizer.(interface {
+		AuthorizeStaticLookup(context.Context, string, map[string]string) error
+	})
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, "static bucket authorization is not configured")
+	}
+	if err := authorizer.AuthorizeStaticLookup(ctx, bucket, req.GetParameters()); err != nil {
 		return nil, err
 	}
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
@@ -134,7 +138,7 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	*cosi.DriverDeleteBucketResponse, error) {
 
 	bucket := req.GetBucketId()
-	if err := validateManagedBucket(bucket); err != nil {
+	if err := validateManagedBucketCleanup(bucket); err != nil {
 		return nil, err
 	}
 	if err := validateExistingBucketParameters(req.GetParameters()); err != nil {
@@ -150,9 +154,29 @@ func (s *ProvisionerServer) DriverDeleteBucket(
 	}
 	defer unlock()
 
+	authorizer, ok := s.authorizer.(interface {
+		AuthorizeDelete(context.Context, string, map[string]string) (bool, error)
+	})
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, "bucket deletion authorization is not configured")
+	}
+	verifyMissing, err := authorizer.AuthorizeDelete(ctx, bucket, req.GetParameters())
+	if err != nil {
+		return nil, err
+	}
 	be, err := s.backends.ForObjectStore(ctx, req.GetParameters())
 	if err != nil {
 		return nil, s.fail("select backend for bucket deletion", err)
+	}
+	if verifyMissing {
+		exists, err := be.BucketExists(ctx, bucket)
+		if err != nil {
+			return nil, s.fail("verify retained bucket is absent", err)
+		}
+		if exists {
+			return nil, status.Error(codes.FailedPrecondition, "the previously adopted backend bucket still exists")
+		}
+		return &cosi.DriverDeleteBucketResponse{}, nil
 	}
 
 	err = be.DeleteBucket(ctx, bucket)

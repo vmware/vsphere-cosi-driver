@@ -112,7 +112,8 @@ func newIAMFixture(t *testing.T, iamOpts ...iamfake.Option) *iamFixture {
 	creds := &fakeCreds{data: map[string]store.Credential{}}
 	prov := &fakeProvider{backend: be}
 	srv := NewProvisionerServer(zap.NewNop().Sugar(), prov, creds,
-		WithProbeTimeout(time.Second), WithProbeInterval(time.Millisecond))
+		WithProbeTimeout(time.Second), WithProbeInterval(time.Millisecond),
+		WithBucketClaimAuthorizer(allowTestBucketAuthorizer{}))
 	return &iamFixture{
 		iam:   iamServer,
 		admin: iamServer.SDKClient(iamFakeAdminKey, iamFakeAdminSecret),

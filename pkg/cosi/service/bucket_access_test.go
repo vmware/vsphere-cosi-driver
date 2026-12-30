@@ -39,6 +39,10 @@ func (denyingAccessAuthorizer) Authorize(context.Context, string, map[string]str
 	return status.Error(codes.PermissionDenied, "bucket denied")
 }
 
+func (denyingAccessAuthorizer) AuthorizeGrant(context.Context, string, []string, map[string]string) error {
+	return status.Error(codes.PermissionDenied, "bucket denied")
+}
+
 func grantRequest(modes ...cosi.AccessMode_Mode) *cosi.DriverGrantBucketAccessRequest {
 	for len(modes) < 3 {
 		modes = append(modes, cosi.AccessMode_ANY)

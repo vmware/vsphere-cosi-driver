@@ -101,6 +101,9 @@ rules:
     resources: ["buckets", "bucketaccesses"]
     verbs: ["get", "list", "watch", "update", "patch"]
   - apiGroups: ["objectstorage.k8s.io"]
+    resources: ["bucketclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["objectstorage.k8s.io"]
     resources: ["buckets/status", "bucketaccesses/status"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["objectstorage.k8s.io"]
@@ -109,6 +112,9 @@ rules:
   - apiGroups: ["objectstorage.vsphere.vmware.com"]
     resources: ["objectstoreaccesspolicies"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
   # Sidecar: BucketAccess Secrets in arbitrary workload namespaces. The driver
   # also watches service Secrets cluster-wide and writes credential Secrets in
   # the generated Supervisor Service namespace. Keep this broad grant until

@@ -40,6 +40,27 @@ func TestValidateS3Protocol(t *testing.T) {
 	}
 }
 
+func TestExistingBucketIdentifierSurvivesReservedNameRules(t *testing.T) {
+	name := "bc-legacy--x-s3"
+	if status.Code(validateBucketName(name)) != codes.InvalidArgument {
+		t.Fatal("new bucket name must be rejected")
+	}
+	if err := validateManagedBucketCleanup(name); err != nil {
+		t.Fatalf("legacy managed bucket cleanup rejected: %v", err)
+	}
+	if status.Code(validateManagedBucketCleanup("invalid_bucket")) != codes.InvalidArgument {
+		t.Fatal("malformed bucket identifier must still be rejected during cleanup")
+	}
+	if _, err := revokedBucketIDs([]*cosi.DriverRevokeBucketAccessRequest_AccessedBucket{{BucketId: name}}); err != nil {
+		t.Fatalf("legacy grant revoke rejected: %v", err)
+	}
+	if _, err := bucketAccesses([]*cosi.DriverGrantBucketAccessRequest_AccessRequestedBucket{
+		accessRequestedBucket(name),
+	}); err != nil {
+		t.Fatalf("legacy grant retry rejected: %v", err)
+	}
+}
+
 // TestValidateObjectStoreRef verifies that ObjectStore references are fully
 // qualified and use valid Kubernetes namespace and name components.
 func TestValidateObjectStoreRef(t *testing.T) {

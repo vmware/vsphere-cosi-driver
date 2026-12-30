@@ -95,9 +95,6 @@ func (p *Provisioner) DriverCreateBucket(ctx context.Context,
 		return nil, err
 	}
 	supervisorClaim, err := p.namer.supervisorBucketClaim(guestClaim)
-	if errors.Is(err, errExistingBucketName) {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
 	if err != nil {
 		return nil, status.Error(codes.Internal, "unable to build the Supervisor bucket claim")
 	}
@@ -129,8 +126,10 @@ func (p *Provisioner) checkExistingClaim(ctx context.Context, want *cosiv1alpha2
 	if err != nil {
 		return status.Error(codes.Unavailable, "unable to read the Supervisor bucket claim")
 	}
-	if have.Spec.BucketClassName != want.Spec.BucketClassName || !slices.Equal(have.Spec.Protocols, want.Spec.Protocols) {
-		return status.Error(codes.AlreadyExists, "the Supervisor bucket claim exists with a different class or protocols")
+	if have.Spec.BucketClassName != want.Spec.BucketClassName ||
+		have.Spec.ExistingBucketName != want.Spec.ExistingBucketName ||
+		!slices.Equal(have.Spec.Protocols, want.Spec.Protocols) {
+		return status.Error(codes.AlreadyExists, "the Supervisor bucket claim exists with a different class, static bucket, or protocols")
 	}
 	return nil
 }

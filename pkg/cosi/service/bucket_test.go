@@ -40,6 +40,10 @@ func (a denyingBucketAuthorizer) Authorize(context.Context, string, map[string]s
 	return status.Error(codes.PermissionDenied, a.message)
 }
 
+func (a denyingBucketAuthorizer) AuthorizeDelete(context.Context, string, map[string]string) (bool, error) {
+	return false, nil
+}
+
 // TestGenerateBucketID verifies phase-one validation and confirms that ID generation
 // performs no backend mutation.
 func TestGenerateBucketID(t *testing.T) {
@@ -100,8 +104,7 @@ func TestCreateBucket(t *testing.T) {
 	wantCode(t, err, codes.Unavailable)
 }
 
-// TestGetBucket verifies static bucket discovery by existence, including buckets
-// whose names do not identify them as dynamically provisioned.
+// TestGetBucket verifies authorized lookup and the supported COSI bucket prefix.
 func TestGetBucket(t *testing.T) {
 	f := newFixture()
 	response, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
@@ -110,24 +113,22 @@ func TestGetBucket(t *testing.T) {
 	if err != nil || response.GetBucketInfo().GetS3().GetBucketName() != testBucket {
 		t.Fatalf("got %v, %v", response, err)
 	}
-	// A static bucket may have any valid name.
+	// Non-COSI bucket names are outside the supported adoption scope.
 	f.be.buckets["legacy-data"] = true
 	if _, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
 		BucketId: "legacy-data", Parameters: testAccessParameters(),
-	}); err != nil {
-		t.Fatal(err)
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("non-COSI bucket was not rejected: %v", err)
 	}
-	// A static bucket may also use the dynamic bucket prefix. Get only checks
-	// existence and must not require a COSI Bucket authorization object.
+	// A static bucket may use a COSI name after successful authorization.
 	f.be.buckets["bc-static"] = true
-	f.srv.authorizer = denyingBucketAuthorizer{}
 	if _, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
 		BucketId: "bc-static", Parameters: testAccessParameters(),
 	}); err != nil {
 		t.Fatalf("static bucket with a dynamic-looking name must be discoverable: %v", err)
 	}
 	_, err = f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
-		BucketId: "no-such-bucket", Parameters: testAccessParameters(),
+		BucketId: "bc-no-such-bucket", Parameters: testAccessParameters(),
 	})
 	wantCode(t, err, codes.NotFound)
 }
@@ -146,12 +147,25 @@ func TestGetBucketRejectsReservedS3BucketNames(t *testing.T) {
 
 	for _, name := range reservedNames {
 		t.Run(name, func(t *testing.T) {
+			wantCode(t, validateBucketName(name), codes.InvalidArgument)
 			f := newFixture()
 			_, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
 				BucketId: name, Parameters: testAccessParameters(),
 			})
 			wantCode(t, err, codes.InvalidArgument)
 		})
+	}
+}
+
+func TestDeleteLegacyBucketWithReservedSuffix(t *testing.T) {
+	f := newFixture()
+	name := "bc-legacy--x-s3"
+	f.be.buckets[name] = true
+	_, err := f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
+		BucketId: name, Parameters: testAccessParameters(),
+	})
+	if err != nil || f.be.buckets[name] {
+		t.Fatalf("legacy bucket cleanup: exists=%v, error=%v", f.be.buckets[name], err)
 	}
 }
 
