@@ -194,8 +194,9 @@ func sameAccessRequest(have, want cosiv1alpha2.BucketAccessSpec) bool {
 
 // DriverRevokeBucketAccess deletes the Supervisor BucketAccess. It returns
 // Unavailable until the access is gone, so the sidecar does not report the
-// grant revoked while the Supervisor still holds the credentials. An access
-// that is already gone is success.
+// grant revoked while the Supervisor still holds the credentials, and carries
+// the Supervisor's error if the access reports one. An access that is already
+// gone is success.
 func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 	req *cosi.DriverRevokeBucketAccessRequest) (*cosi.DriverRevokeBucketAccessResponse, error) {
 	uid, err := accessUID(req.GetAccountId())
@@ -210,8 +211,11 @@ func (p *Provisioner) DriverRevokeBucketAccess(ctx context.Context,
 		p.log.Errorw("unable to delete the Supervisor bucket access", "access", accessName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket access")
 	}
-	_, err = p.supervisor.GetBucketAccess(ctx, accessName)
+	have, err := p.supervisor.GetBucketAccess(ctx, accessName)
 	if err == nil {
+		if have.Status.Error != nil {
+			return nil, p.supervisorError("bucket access", accessName, have.Status.Error)
+		}
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket access is still being deleted")
 	}
 	if !apierrors.IsNotFound(err) {

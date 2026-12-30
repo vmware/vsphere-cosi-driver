@@ -409,3 +409,44 @@ func TestFindBucketAccessIgnoresOtherAccesses(t *testing.T) {
 	_, err := f.p.DriverGrantBucketAccess(context.Background(), grantRequest())
 	wantCode(t, err, codes.NotFound)
 }
+
+func TestDriverRevokeBucketAccessShowsTheSupervisorError(t *testing.T) {
+	ctx := context.Background()
+	stuck := supervisorAccess(true)
+	stuck.Finalizers = []string{"test/hold"}
+	stuck.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("the object store refused the deletion")}
+	f := newFixture(t, nil, []client.Object{stuck})
+	req := &cosi.DriverRevokeBucketAccessRequest{AccountId: testAccountID}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorAccessName}
+
+	_, err := f.p.DriverRevokeBucketAccess(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+	if got := status.Convert(err).Message(); !strings.Contains(got, "the object store refused the deletion") {
+		t.Fatalf("message %q does not carry the Supervisor error", got)
+	}
+
+	got := &cosiv1alpha2.BucketAccess{}
+	if err := f.supervisor.Get(ctx, key, got); err != nil {
+		t.Fatalf("get the access: %v", err)
+	}
+	got.Status.Error = nil
+	if err := f.supervisor.Update(ctx, got); err != nil {
+		t.Fatalf("clear the access error: %v", err)
+	}
+	_, err = f.p.DriverRevokeBucketAccess(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+	if msg := status.Convert(err).Message(); strings.Contains(msg, "reports an error") {
+		t.Fatalf("message %q still reports an error after recovery", msg)
+	}
+
+	if err := f.supervisor.Get(ctx, key, got); err != nil {
+		t.Fatalf("get the access: %v", err)
+	}
+	got.Finalizers = nil
+	if err := f.supervisor.Update(ctx, got); err != nil {
+		t.Fatalf("release the access: %v", err)
+	}
+	if _, err := f.p.DriverRevokeBucketAccess(ctx, req); err != nil {
+		t.Fatalf("revoke once the access is gone: %v", err)
+	}
+}

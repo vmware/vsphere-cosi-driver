@@ -446,6 +446,49 @@ func TestDriverDeleteBucketWaitsForTheClaimToBeGone(t *testing.T) {
 	}
 }
 
+func TestDriverDeleteBucketShowsTheBoundBucketError(t *testing.T) {
+	ctx := context.Background()
+	held := readySupervisorClaim()
+	held.Finalizers = []string{"test/hold"}
+	bucket := supervisorBucket(nil)
+	bucket.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("the bucket is not empty")}
+	f := newFixture(t, nil, []client.Object{held, bucket})
+	req := &cosi.DriverDeleteBucketRequest{BucketId: testBucketID}
+
+	_, err := f.p.DriverDeleteBucket(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+	if got := status.Convert(err).Message(); !strings.Contains(got, "the bucket is not empty") {
+		t.Fatalf("message %q does not carry the Supervisor Bucket error", got)
+	}
+
+	cleared := &cosiv1alpha2.Bucket{}
+	if err := f.supervisor.Get(ctx, client.ObjectKey{Name: testSupBucket}, cleared); err != nil {
+		t.Fatalf("get the bucket: %v", err)
+	}
+	cleared.Status.Error = nil
+	if err := f.supervisor.Update(ctx, cleared); err != nil {
+		t.Fatalf("clear the bucket error: %v", err)
+	}
+	_, err = f.p.DriverDeleteBucket(ctx, req)
+	wantCode(t, err, codes.Unavailable)
+	if got := status.Convert(err).Message(); strings.Contains(got, "reports an error") {
+		t.Fatalf("message %q still reports an error after recovery", got)
+	}
+
+	claim := &cosiv1alpha2.BucketClaim{}
+	key := client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorClaimName}
+	if err := f.supervisor.Get(ctx, key, claim); err != nil {
+		t.Fatalf("get the claim: %v", err)
+	}
+	claim.Finalizers = nil
+	if err := f.supervisor.Update(ctx, claim); err != nil {
+		t.Fatalf("release the claim: %v", err)
+	}
+	if _, err := f.p.DriverDeleteBucket(ctx, req); err != nil {
+		t.Fatalf("delete once the claim is gone: %v", err)
+	}
+}
+
 func TestS3BucketInfoAddressingStyle(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -470,5 +513,18 @@ func TestS3BucketInfoAddressingStyle(t *testing.T) {
 				t.Fatalf("addressing style = %v, want %v", got.GetS3().GetAddressingStyle().GetStyle(), tc.wantStyle)
 			}
 		})
+	}
+}
+
+func TestDriverDeleteBucketShowsTheSupervisorError(t *testing.T) {
+	stuck := readySupervisorClaim()
+	stuck.Finalizers = []string{"test/hold"}
+	stuck.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("the object store refused the deletion")}
+	f := newFixture(t, nil, []client.Object{stuck})
+
+	_, err := f.p.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{BucketId: testBucketID})
+	wantCode(t, err, codes.Unavailable)
+	if got := status.Convert(err).Message(); !strings.Contains(got, "the object store refused the deletion") {
+		t.Fatalf("message %q does not carry the Supervisor error", got)
 	}
 }

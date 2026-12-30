@@ -151,7 +151,9 @@ func (p *Provisioner) DriverGetBucket(ctx context.Context,
 
 // DriverDeleteBucket deletes the Supervisor claim. It returns Unavailable until
 // the claim is gone, so the sidecar keeps the guest Bucket while the Supervisor
-// still holds the bucket behind it. A claim that is already gone is success.
+// still holds the bucket behind it, and carries the Supervisor's error if the
+// claim or its bound Bucket reports one. A claim that is already gone is
+// success.
 func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 	req *cosi.DriverDeleteBucketRequest) (*cosi.DriverDeleteBucketResponse, error) {
 	claimName, err := p.supervisorClaimName(req.GetBucketId())
@@ -162,8 +164,14 @@ func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 		p.log.Errorw("unable to delete the Supervisor bucket claim", "claim", claimName, "error", err)
 		return nil, status.Error(codes.Unavailable, "unable to delete the Supervisor bucket claim")
 	}
-	_, err = p.supervisor.GetBucketClaim(ctx, claimName)
+	have, err := p.supervisor.GetBucketClaim(ctx, claimName)
 	if err == nil {
+		if have.Status.Error != nil {
+			return nil, p.supervisorError("bucket claim", claimName, have.Status.Error)
+		}
+		if failure := p.boundBucketError(ctx, have.Status.BoundBucketName); failure != nil {
+			return nil, p.supervisorError("bucket", have.Status.BoundBucketName, failure)
+		}
 		return nil, status.Error(codes.Unavailable, "the Supervisor bucket claim is still being deleted")
 	}
 	if !apierrors.IsNotFound(err) {
@@ -171,6 +179,25 @@ func (p *Provisioner) DriverDeleteBucket(ctx context.Context,
 	}
 	p.log.Infow("bucket is deleted", "claim", claimName)
 	return &cosi.DriverDeleteBucketResponse{}, nil
+}
+
+// boundBucketError returns the error on the Supervisor Bucket behind a deleting
+// claim. The Supervisor claim controller clears the claim's own error once
+// deletion starts, so a backend failure such as a non-empty bucket is recorded
+// only on the Bucket. A Bucket that cannot be read is treated as having no
+// error; the caller still reports Unavailable.
+func (p *Provisioner) boundBucketError(ctx context.Context, name string) *cosiv1alpha2.TimestampedError {
+	if name == "" {
+		return nil
+	}
+	bucket, err := p.supervisor.GetBucket(ctx, name)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			p.log.Warnw("unable to read the Supervisor bucket", "bucket", name, "error", err)
+		}
+		return nil
+	}
+	return bucket.Status.Error
 }
 
 // supervisorClaimName returns the name of the Supervisor claim for a bucket ID.
