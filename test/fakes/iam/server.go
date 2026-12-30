@@ -39,6 +39,8 @@ limitations under the License.
 package iamfake
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/xml"
 	"io"
 	"maps"
@@ -149,8 +151,6 @@ func WithTagsPerEntity(n int) Option {
 // Server is a running fake IAM endpoint. Its state lives in memory and is lost when
 // the test ends.
 type Server struct {
-	ts *httptest.Server
-
 	accountID             string
 	adminKeyID            string
 	adminSecret           string
@@ -176,7 +176,7 @@ type Server struct {
 	seq     uint64
 }
 
-// New starts a fake IAM server for the duration of t.
+// New creates an in-memory fake IAM server for the duration of t.
 func New(t testing.TB, opts ...Option) *Server {
 	t.Helper()
 	s := &Server{
@@ -201,16 +201,38 @@ func New(t testing.TB, opts ...Option) *Server {
 	if (s.adminKeyID == "") != (s.adminSecret == "") {
 		t.Fatal("iamfake: WithAdminCredentials needs both an access key ID and a secret")
 	}
-	s.ts = httptest.NewServer(s)
-	t.Cleanup(s.ts.Close)
 	return s
 }
 
 // URL returns the endpoint to set as the IAM endpoint of a client.
-func (s *Server) URL() string { return s.ts.URL }
+func (s *Server) URL() string { return "http://iam.test" }
 
 // HTTPClient returns an HTTP client for talking to the server directly.
-func (s *Server) HTTPClient() *http.Client { return s.ts.Client() }
+func (s *Server) HTTPClient() *http.Client {
+	return &http.Client{Transport: inMemoryTransport{handler: s}}
+}
+
+type inMemoryTransport struct {
+	handler http.Handler
+}
+
+func (t inMemoryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	var wire bytes.Buffer
+	if err := req.Write(&wire); err != nil {
+		return nil, err
+	}
+	serverReq, err := http.ReadRequest(bufio.NewReader(&wire))
+	if err != nil {
+		return nil, err
+	}
+	serverReq = serverReq.WithContext(req.Context())
+	serverReq.RemoteAddr = "in-memory"
+	defer serverReq.Body.Close()
+
+	recorder := httptest.NewRecorder()
+	t.handler.ServeHTTP(recorder, serverReq)
+	return recorder.Result(), nil
+}
 
 // SDKClient returns an AWS SDK IAM client configured the way the driver configures
 // its own: the given static credentials and this server as the endpoint.

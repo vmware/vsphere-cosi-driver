@@ -39,35 +39,14 @@ func TestKeyedMutexRefusesCanceledContext(t *testing.T) {
 	}
 }
 
-// contextCanceledAfterAcquire is a context whose first Err call reports nil and whose later
-// calls report context.Canceled. Its Done channel never fires. lockContext checks Err before it
-// waits and again after it takes the key, so this context makes the second check the one that
-// trips, while the key is free. The test is deterministic because no timing decides which
-// check fails.
-type contextCanceledAfterAcquire struct {
-	context.Context
-	checks int
-}
-
-func (c *contextCanceledAfterAcquire) Err() error {
-	c.checks++
-	if c.checks > 1 {
-		return context.Canceled
-	}
-	return nil
-}
-
-func (c *contextCanceledAfterAcquire) Done() <-chan struct{} {
-	return make(chan struct{})
-}
-
 // TestKeyedMutexReleasesKeyWhenCanceledAfterAcquire checks that a caller canceled after it
 // takes the key gives the key back, so the next caller is not blocked.
 func TestKeyedMutexReleasesKeyWhenCanceledAfterAcquire(t *testing.T) {
 	var k keyedMutex
-	ctx := &contextCanceledAfterAcquire{Context: context.Background()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	unlock, err := k.lockContext(ctx, "a")
+	unlock, err := k.lockContextWithAcquireHook(ctx, "a", cancel)
 	if !errors.Is(err, context.Canceled) || unlock != nil {
 		t.Fatalf("lockContext = unlock %v, err %v; want no unlock and context.Canceled", unlock != nil, err)
 	}
@@ -95,42 +74,23 @@ func (k *keyedMutex) refsOn(key string) int {
 	return 0
 }
 
-// waitForRefs polls until want callers are registered on key. After one second it reports an
-// error. It uses Errorf, not Fatalf, because the first call runs on the acquirer's goroutine,
-// where Fatalf must not be called.
+// waitForRefs polls until want callers are registered on key, then fails after one second.
 func waitForRefs(t *testing.T, k *keyedMutex, key string, want int) {
 	t.Helper()
-	for range 1000 {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
 		if k.refsOn(key) == want {
 			return
 		}
-		time.Sleep(time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatalf("key %q: want %d callers registered after one second, have %d", key, want, k.refsOn(key))
+		}
 	}
-	t.Errorf("key %q: want %d callers registered after one second, have %d", key, want, k.refsOn(key))
-}
-
-// contextStartingWaiter is the context of a caller that takes the key and is canceled
-// right after. Its second Err call, the one lockContext makes after it takes the key, starts a
-// second caller and waits until that caller is queued. Done never fires.
-type contextStartingWaiter struct {
-	context.Context
-	checks      int
-	startWaiter func()
-}
-
-func (c *contextStartingWaiter) Err() error {
-	c.checks++
-	if c.checks == 1 {
-		return nil
-	}
-	if c.checks == 2 {
-		c.startWaiter()
-	}
-	return context.Canceled
-}
-
-func (c *contextStartingWaiter) Done() <-chan struct{} {
-	return make(chan struct{})
 }
 
 // TestKeyedMutexHandsKeyToWaiterWhenAcquirerIsCanceled checks the case that matters for
@@ -148,27 +108,42 @@ func TestKeyedMutexHandsKeyToWaiterWhenAcquirerIsCanceled(t *testing.T) {
 		err    error
 	}
 	waiterOutcome := make(chan outcome, 1)
-	ctx := &contextStartingWaiter{Context: context.Background()}
-	ctx.startWaiter = func() {
-		go func() {
-			unlock, err := k.lockContext(context.Background(), "a")
-			waiterOutcome <- outcome{unlock: unlock, err: err}
-		}()
-		// The acquirer and the waiter are both registered on the key.
-		waitForRefs(t, &k, "a", 2)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	acquired := make(chan struct{})
 
 	acquirerErr := make(chan error, 1)
 	go func() {
-		_, err := k.lockContext(ctx, "a")
+		_, err := k.lockContextWithAcquireHook(ctx, "a", func() {
+			close(acquired)
+			<-ctx.Done()
+		})
 		acquirerErr <- err
 	}()
 	// The acquirer must be queued behind the holder before the holder lets go.
 	waitForRefs(t, &k, "a", 2)
 	holderUnlock()
+	select {
+	case <-acquired:
+	case <-time.After(time.Second):
+		t.Fatal("acquirer did not take the key after the holder released it")
+	}
 
-	if err := <-acquirerErr; !errors.Is(err, context.Canceled) {
-		t.Fatalf("acquirer error = %v, want context.Canceled", err)
+	go func() {
+		unlock, err := k.lockContext(context.Background(), "a")
+		waiterOutcome <- outcome{unlock: unlock, err: err}
+	}()
+	// The acquired caller and queued waiter are both registered on the key.
+	waitForRefs(t, &k, "a", 2)
+	cancel()
+
+	select {
+	case err := <-acquirerErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("acquirer error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled acquirer did not return")
 	}
 	select {
 	case got := <-waiterOutcome:
