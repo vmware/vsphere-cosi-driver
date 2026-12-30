@@ -31,6 +31,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	cosi "sigs.k8s.io/container-object-storage-interface/proto"
 	"sigs.k8s.io/vsphere-cosi-driver/pkg/cosi/backend"
@@ -189,6 +193,67 @@ func TestGrantAndRevokeKeepIAMAndStoreInStep(t *testing.T) {
 	}
 	if _, ok := fx.creds.data[testUser]; ok {
 		t.Fatal("stored credential survived the revoke")
+	}
+}
+
+// TestFakeIAMGrantUsesSecretCredentialStore exercises the real IAM SDK backend
+// with Kubernetes Secret-backed service configuration and workload credentials.
+// Repeated grants must resolve the stored access Secret directly.
+func TestFakeIAMGrantUsesSecretCredentialStore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const namespace = cositypes.DefaultNamespace
+	iamServer := iamfake.New(t, iamfake.WithAdminCredentials(iamFakeAdminKey, iamFakeAdminSecret))
+	s3 := newS3Stub(t)
+	serviceName, err := store.ServiceSecretName("team-a", "store-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := k8sfake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: namespace},
+		Data: map[string][]byte{
+			cositypes.ServiceKeyAccessKey:   []byte(iamFakeAdminKey),
+			cositypes.ServiceKeySecretKey:   []byte(iamFakeAdminSecret),
+			cositypes.ServiceKeyIAMEndpoint: []byte(iamServer.URL()),
+			cositypes.ServiceKeyS3Endpoint:  []byte(s3.URL),
+			cositypes.ServiceKeyRegion:      []byte("us-east-1"),
+		},
+	})
+	credentialStore := store.NewSecretCredentialStore(client.CoreV1().Secrets(namespace))
+	provider := backend.NewProvider(store.NewServiceSecretResolver(client.CoreV1().Secrets(namespace)))
+	server := NewProvisionerServer(zap.NewNop().Sugar(), provider, credentialStore,
+		WithProbeTimeout(time.Second), WithProbeInterval(time.Millisecond))
+
+	first, err := server.DriverGrantBucketAccess(ctx, grantRequest())
+	if err != nil {
+		t.Fatalf("first grant: %v", err)
+	}
+	userSecretName := cositypes.CredentialSecretPrefix + testUser
+	secret, err := client.CoreV1().Secrets(namespace).Get(ctx, userSecretName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get credential Secret: %v", err)
+	}
+	if string(secret.Data[cositypes.CredentialKeyAccessKey]) != first.GetCredentials().GetS3().GetAccessKeyId() ||
+		string(secret.Data[cositypes.CredentialKeySecretKey]) != first.GetCredentials().GetS3().GetAccessSecretKey() {
+		t.Fatal("credential Secret does not match the IAM credential returned")
+	}
+	second, err := server.DriverGrantBucketAccess(ctx, grantRequest())
+	if err != nil {
+		t.Fatalf("repeat grant: %v", err)
+	}
+	if second.GetCredentials().GetS3().GetAccessKeyId() != first.GetCredentials().GetS3().GetAccessKeyId() ||
+		!slices.Equal(iamServer.AccessKeyIDs(testUser), []string{first.GetCredentials().GetS3().GetAccessKeyId()}) {
+		t.Fatalf("repeat grant failed to reuse direct-read credential; keys=%v", iamServer.AccessKeyIDs(testUser))
+	}
+
+	if _, err := server.DriverRevokeBucketAccess(ctx, revokeRequest()); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if _, err := client.CoreV1().Secrets(namespace).Get(ctx, userSecretName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("credential Secret after revoke = %v, want NotFound", err)
+	}
+	if got := iamServer.AccessKeyIDs(testUser); len(got) != 0 {
+		t.Fatalf("IAM keys after revoke = %v", got)
 	}
 }
 
