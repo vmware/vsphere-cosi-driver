@@ -40,6 +40,10 @@ func (a denyingBucketAuthorizer) Authorize(context.Context, string, map[string]s
 	return status.Error(codes.PermissionDenied, a.message)
 }
 
+func (a denyingBucketAuthorizer) AuthorizeDelete(context.Context, string, map[string]string) (bool, error) {
+	return false, nil
+}
+
 // TestGenerateBucketID verifies phase-one validation and confirms that ID generation
 // performs no backend mutation.
 func TestGenerateBucketID(t *testing.T) {
@@ -100,8 +104,8 @@ func TestCreateBucket(t *testing.T) {
 	wantCode(t, err, codes.Unavailable)
 }
 
-// TestGetBucket verifies static bucket discovery by existence, including buckets
-// whose names do not identify them as dynamically provisioned.
+// TestGetBucket verifies that static lookup accepts any valid backend bucket name
+// after the configured authorizer approves its COSI Bucket and namespace policy.
 func TestGetBucket(t *testing.T) {
 	f := newFixture()
 	response, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
@@ -110,26 +114,63 @@ func TestGetBucket(t *testing.T) {
 	if err != nil || response.GetBucketInfo().GetS3().GetBucketName() != testBucket {
 		t.Fatalf("got %v, %v", response, err)
 	}
-	// A static bucket may have any valid name.
+	// Static backend buckets may have been created outside COSI and have no bc- prefix.
 	f.be.buckets["legacy-data"] = true
-	if _, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+	if response, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
 		BucketId: "legacy-data", Parameters: testAccessParameters(),
-	}); err != nil {
-		t.Fatal(err)
+	}); err != nil || response.GetBucketInfo().GetS3().GetBucketName() != "legacy-data" {
+		t.Fatalf("authorized external static bucket was rejected: %v, %v", response, err)
 	}
-	// A static bucket may also use the dynamic bucket prefix. Get only checks
-	// existence and must not require a COSI Bucket authorization object.
+	// A static bucket may use a COSI name after successful authorization.
 	f.be.buckets["bc-static"] = true
-	f.srv.authorizer = denyingBucketAuthorizer{}
 	if _, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
 		BucketId: "bc-static", Parameters: testAccessParameters(),
 	}); err != nil {
 		t.Fatalf("static bucket with a dynamic-looking name must be discoverable: %v", err)
 	}
 	_, err = f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
-		BucketId: "no-such-bucket", Parameters: testAccessParameters(),
+		BucketId: "bc-no-such-bucket", Parameters: testAccessParameters(),
 	})
 	wantCode(t, err, codes.NotFound)
+}
+
+func TestGetBucketAllowsExistingReservedS3BucketNames(t *testing.T) {
+	reservedNames := []string{
+		"xn--bucket-name",
+		"sthree-bucket-name",
+		"amzn-s3-demo-bucket",
+		"customer-data-s3alias",
+		"customer-data--ol-s3",
+		"customer-data.mrap",
+		"customer-data--x-s3",
+		"customer-data--table-s3",
+	}
+
+	for _, name := range reservedNames {
+		t.Run(name, func(t *testing.T) {
+			wantCode(t, validateBucketName(name), codes.InvalidArgument)
+			f := newFixture()
+			f.be.buckets[name] = true
+			_, err := f.srv.DriverGetBucket(context.Background(), &cosi.DriverGetBucketRequest{
+				BucketId: name, Parameters: testAccessParameters(),
+			})
+			if err != nil {
+				t.Fatalf("valid existing bucket name %q was rejected: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestDeleteLegacyBucketWithReservedSuffix(t *testing.T) {
+	f := newFixture()
+	name := "bc-legacy--x-s3"
+	f.be.buckets[name] = true
+	_, err := f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
+		BucketId: name, Parameters: testAccessParameters(),
+	})
+	if err != nil || f.be.buckets[name] {
+		t.Fatalf("legacy bucket cleanup: exists=%v, error=%v", f.be.buckets[name], err)
+	}
 }
 
 func TestGetAndDeleteBucketAllowUnknownParameters(t *testing.T) {
@@ -176,12 +217,23 @@ func TestDeleteBucket(t *testing.T) {
 	_, err = f.srv.DriverDeleteBucket(context.Background(), req)
 	wantCode(t, err, codes.Unavailable)
 
-	// A bucket that is not the driver's own is never deleted.
+	// An identifier alone never authorizes deletion of an external bucket.
 	f.prov.err = nil
+	f.srv.authorizer = denyDeleteBucketAuthorizer{}
 	_, err = f.srv.DriverDeleteBucket(context.Background(), &cosi.DriverDeleteBucketRequest{
 		BucketId: "legacy-data", Parameters: testAccessParameters(),
 	})
-	wantCode(t, err, codes.InvalidArgument)
+	wantCode(t, err, codes.PermissionDenied)
+}
+
+type denyDeleteBucketAuthorizer struct{}
+
+func (denyDeleteBucketAuthorizer) Authorize(context.Context, string, map[string]string) error {
+	return nil
+}
+
+func (denyDeleteBucketAuthorizer) AuthorizeDelete(context.Context, string, map[string]string) (bool, error) {
+	return false, status.Error(codes.PermissionDenied, "no COSI Bucket authorizes deletion")
 }
 
 // TestDeleteBucketDoesNotRequireBucketAuthorization verifies that cleanup still

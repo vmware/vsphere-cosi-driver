@@ -212,10 +212,21 @@ func (s *ProvisionerServer) DriverGrantBucketAccess(
 	if err != nil {
 		return nil, err
 	}
+	if s.authorizer == nil {
+		return nil, status.Error(codes.FailedPrecondition, "BucketAccess identity authorization is not configured")
+	}
+	authorizer, ok := s.authorizer.(interface {
+		AuthorizeGrant(context.Context, string, []string, map[string]string) error
+	})
+	if !ok {
+		return nil, status.Error(codes.FailedPrecondition, "BucketAccess identity authorization is not configured")
+	}
+	bucketIDs := make([]string, 0, len(accesses))
 	for _, access := range accesses {
-		if err := s.authorizeBucket(ctx, access.Bucket, req.GetParameters()); err != nil {
-			return nil, err
-		}
+		bucketIDs = append(bucketIDs, access.Bucket)
+	}
+	if err := authorizer.AuthorizeGrant(ctx, user, bucketIDs, req.GetParameters()); err != nil {
+		return nil, err
 	}
 	document, err := policy.Build(accesses)
 	if err != nil {

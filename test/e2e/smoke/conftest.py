@@ -21,7 +21,9 @@ POLICY_GROUP = "objectstorage.vsphere.vmware.com"
 POLICY_VERSION = "v1alpha1"
 POLICY_PLURAL = "objectstoreaccesspolicies"
 POLICY_NAME = "default"
+SERVICE_SECRET_PREFIX = "svc-cosi-"
 CONSUMER_USER_ID = 65534
+SERVICE_SECRET_HASH_LENGTH = 12
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,12 @@ class SmokeConfig:
 class BucketAccessFixture:
     resource: dict
     secret_name: str
+
+
+def _service_secret_name(namespace, name):
+    """The collision-safe Secret name the driver reads (see store/secret_resolver.go)."""
+    digest = hashlib.sha256(f"{namespace}/{name}".encode()).hexdigest()
+    return f"{SERVICE_SECRET_PREFIX}{namespace}-{name}-{digest[:SERVICE_SECRET_HASH_LENGTH]}"
 
 
 def _env_int(name, default):

@@ -33,9 +33,11 @@ type ObjectStoreReference struct {
 }
 
 // ObjectStoreAccessPolicySpec defines which ObjectStores may be used by
-// BucketClaims in the policy namespace.
+// BucketClaims in the policy namespace. An allowed ObjectStore also permits
+// static BucketClaims to reference any valid bucket name in that store.
 type ObjectStoreAccessPolicySpec struct {
-	// AllowedObjectStore lists the ObjectStores allowed for this namespace.
+	// AllowedObjectStore lists the ObjectStores allowed for this namespace,
+	// including any valid backend bucket name used by a static BucketClaim.
 	// +kubebuilder:validation:MinItems=1
 	AllowedObjectStore []ObjectStoreReference `json:"allowedObjectStore"`
 }

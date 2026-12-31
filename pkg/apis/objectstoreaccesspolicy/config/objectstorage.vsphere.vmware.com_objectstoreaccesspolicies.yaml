@@ -42,11 +42,13 @@ spec:
           spec:
             description: |-
               ObjectStoreAccessPolicySpec defines which ObjectStores may be used by
-              BucketClaims in the policy namespace.
+              BucketClaims in the policy namespace. An allowed ObjectStore also permits
+              static BucketClaims to reference any valid bucket name in that store.
             properties:
               allowedObjectStore:
-                description: AllowedObjectStore lists the ObjectStores allowed for
-                  this namespace.
+                description: |-
+                  AllowedObjectStore lists the ObjectStores allowed for this namespace,
+                  including any valid backend bucket name used by a static BucketClaim.
                 items:
                   description: ObjectStoreReference identifies an ObjectStore by namespace
                     and name.

@@ -34,7 +34,9 @@ import (
 
 var (
 	// S3 bucket names: 3 to 63 characters of lowercase letters, digits, '-' and '.'.
-	bucketNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	bucketNameRE           = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	reservedBucketPrefixes = []string{"xn--", "sthree-", "amzn-s3-demo-"}
+	reservedBucketSuffixes = []string{"-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"}
 
 	// COSI builds the user name as "ba-" + UID. The IAM limit is 64 characters.
 	userNameRE = regexp.MustCompile(`^` + cositypes.UserPrefix + `[a-z0-9.-]{1,` +
@@ -45,17 +47,46 @@ func invalid(format string, args ...any) error {
 	return status.Errorf(codes.InvalidArgument, format, args...)
 }
 
-func validateBucketName(name string) error {
+// validateBucketIdentifier accepts the pre-existing syntax for operations on
+// already provisioned buckets, so a new naming rule cannot block cleanup.
+func validateBucketIdentifier(name string) error {
 	if !bucketNameRE.MatchString(name) || strings.Contains(name, "..") || net.ParseIP(name) != nil {
 		return invalid("bucket %q is not a valid S3 bucket name", name)
 	}
 	return nil
 }
 
-// validateManagedBucket also requires the bc- prefix. The driver creates and deletes
-// only buckets it named, so a statically provisioned bucket is never deleted by it.
+func validateBucketName(name string) error {
+	if err := validateBucketIdentifier(name); err != nil {
+		return err
+	}
+	for _, prefix := range reservedBucketPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return invalid("bucket %q uses reserved S3 prefix %q", name, prefix)
+		}
+	}
+	for _, suffix := range reservedBucketSuffixes {
+		if strings.HasSuffix(name, suffix) {
+			return invalid("bucket %q uses reserved S3 suffix %q", name, suffix)
+		}
+	}
+	return nil
+}
+
+// validateManagedBucket also requires the bc- prefix. The prefix alone does not
+// prove that a bucket was created by this driver.
 func validateManagedBucket(name string) error {
 	if err := validateBucketName(name); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(name, cositypes.BucketPrefix) {
+		return invalid("bucket %q does not start with %q", name, cositypes.BucketPrefix)
+	}
+	return nil
+}
+
+func validateManagedBucketCleanup(name string) error {
+	if err := validateBucketIdentifier(name); err != nil {
 		return err
 	}
 	if !strings.HasPrefix(name, cositypes.BucketPrefix) {
@@ -199,7 +230,7 @@ func bucketAccesses(buckets []*cosi.DriverGrantBucketAccessRequest_AccessRequest
 	accesses := make([]policy.BucketAccess, 0, len(buckets))
 	for _, bucket := range buckets {
 		id := bucket.GetBucketId()
-		if err := validateBucketName(id); err != nil {
+		if err := validateBucketIdentifier(id); err != nil {
 			return nil, err
 		}
 		if seen[id] {
@@ -237,7 +268,7 @@ func revokedBucketIDs(buckets []*cosi.DriverRevokeBucketAccessRequest_AccessedBu
 	ids := make([]string, 0, len(buckets))
 	for _, bucket := range buckets {
 		id := bucket.GetBucketId()
-		if err := validateBucketName(id); err != nil {
+		if err := validateBucketIdentifier(id); err != nil {
 			return nil, err
 		}
 		if seen[id] {

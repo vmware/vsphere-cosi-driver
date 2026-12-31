@@ -48,19 +48,38 @@ type BucketClaimAuthorizer interface {
 }
 
 type bucketClaimAuthorizer struct {
-	buckets  dynamic.ResourceInterface
-	policies dynamic.NamespaceableResourceInterface
+	buckets      dynamic.ResourceInterface
+	policies     dynamic.NamespaceableResourceInterface
+	claims       dynamic.NamespaceableResourceInterface
+	accesses     dynamic.NamespaceableResourceInterface
+	namespaces   dynamic.ResourceInterface
+	projectLabel string
 }
+
+const defaultProjectLabel = "vmware-system-vcf/project-id"
 
 // NewBucketClaimAuthorizer creates an authorizer backed by the cluster-scoped
 // COSI Bucket resources and namespace-scoped ObjectStoreAccessPolicy resources.
 func NewBucketClaimAuthorizer(client dynamic.Interface) BucketClaimAuthorizer {
+	return NewBucketClaimAuthorizerWithProjectLabel(client, "")
+}
+
+// NewBucketClaimAuthorizerWithProjectLabel allows a deployment to select the
+// WCP-provided namespace project label when its final name is available.
+func NewBucketClaimAuthorizerWithProjectLabel(client dynamic.Interface, projectLabel string) BucketClaimAuthorizer {
 	if client == nil {
 		return nil
 	}
+	if projectLabel == "" {
+		projectLabel = defaultProjectLabel
+	}
 	return &bucketClaimAuthorizer{
-		buckets:  client.Resource(bucketGVR),
-		policies: client.Resource(objectStoreAccessPolicyGVR),
+		buckets:      client.Resource(bucketGVR),
+		policies:     client.Resource(objectStoreAccessPolicyGVR),
+		claims:       client.Resource(schema.GroupVersionResource{Group: "objectstorage.k8s.io", Version: "v1alpha2", Resource: "bucketclaims"}),
+		accesses:     client.Resource(schema.GroupVersionResource{Group: "objectstorage.k8s.io", Version: "v1alpha2", Resource: "bucketaccesses"}),
+		namespaces:   client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}),
+		projectLabel: projectLabel,
 	}
 }
 
@@ -73,7 +92,12 @@ func (a *bucketClaimAuthorizer) Authorize(
 	if err != nil {
 		return status.Errorf(codes.Unavailable, "unable to read COSI Bucket %q for authorization: %v", bucketID, err)
 	}
+	return a.authorizeBucketObject(ctx, bucket, requestParameters)
+}
 
+func (a *bucketClaimAuthorizer) authorizeBucketObject(
+	ctx context.Context, bucket *unstructured.Unstructured, requestParameters map[string]string) error {
+	bucketID := bucket.GetName()
 	classParameters, found, err := unstructured.NestedStringMap(bucket.Object, "spec", "parameters")
 	if err != nil || !found {
 		return status.Errorf(codes.InvalidArgument, "COSI Bucket %q has no BucketClass parameters", bucketID)
@@ -97,6 +121,15 @@ func (a *bucketClaimAuthorizer) Authorize(
 		return status.Errorf(codes.InvalidArgument, "COSI Bucket %q has no BucketClaim namespace", bucketID)
 	}
 	claimNamespace := claimRef["namespace"]
+	if project := strings.TrimSpace(classParameters[cositypes.ParameterProject]); project != "" {
+		namespace, err := a.namespaces.Get(ctx, claimNamespace, metav1.GetOptions{})
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "unable to read BucketClaim namespace %q: %v", claimNamespace, err)
+		}
+		if namespace.GetLabels()[a.projectLabel] != project {
+			return status.Errorf(codes.PermissionDenied, "BucketClaim namespace %q does not belong to project %q", claimNamespace, project)
+		}
+	}
 	policy, err := a.policies.Namespace(claimNamespace).Get(
 		ctx, cositypes.ObjectStoreAccessPolicyName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {

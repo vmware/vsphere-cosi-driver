@@ -18,6 +18,7 @@ package vks
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -166,19 +167,20 @@ func TestDriverGenerateBucketId(t *testing.T) {
 func TestDriverCreateBucket(t *testing.T) {
 	otherUID := types.UID("33333333-3333-3333-3333-333333333333")
 	existingName := claimWithUID(testGuestUID)
-	existingName.Spec.ExistingBucketName = "static"
+	existingName.Spec.ExistingBucketName = "bc-" + string(otherUID)
 	failed := readySupervisorClaim()
 	failed.Status.Error = &cosiv1alpha2.TimestampedError{Message: ptr.To("failed")}
 	notReady := readySupervisorClaim()
 	notReady.Status.ReadyToUse = ptr.To(false)
 
 	tests := []struct {
-		name       string
-		guest      []client.Object
-		supervisor []client.Object
-		bucketID   string
-		want       codes.Code
-		wantCreate bool // a Supervisor claim must exist afterwards
+		name                   string
+		guest                  []client.Object
+		supervisor             []client.Object
+		bucketID               string
+		want                   codes.Code
+		wantCreate             bool // a Supervisor claim must exist afterwards
+		wantExistingBucketName string
 	}{
 		{
 			name:       "creates the claim and retries until ready",
@@ -244,10 +246,12 @@ func TestDriverCreateBucket(t *testing.T) {
 			want:     codes.FailedPrecondition,
 		},
 		{
-			name:     "static provisioning is rejected",
-			guest:    []client.Object{guestBucket(testGuestUID), existingName},
-			bucketID: testBucketID,
-			want:     codes.InvalidArgument,
+			name:                   "forwards a COSI-owned static bucket to Supervisor",
+			guest:                  []client.Object{guestBucket(testGuestUID), existingName},
+			bucketID:               testBucketID,
+			want:                   codes.Unavailable,
+			wantCreate:             true,
+			wantExistingBucketName: existingName.Spec.ExistingBucketName,
 		},
 		{
 			name:     "bucket ID is not a claim bucket",
@@ -283,6 +287,9 @@ func TestDriverCreateBucket(t *testing.T) {
 				if got.Spec.BucketClassName != "class" || got.Labels[labelClusterUID] != testClusterUID {
 					t.Fatalf("created claim = %+v", got)
 				}
+				if got.Spec.ExistingBucketName != tc.wantExistingBucketName {
+					t.Fatalf("Supervisor existingBucketName = %q, want %q", got.Spec.ExistingBucketName, tc.wantExistingBucketName)
+				}
 			}
 		})
 	}
@@ -293,6 +300,56 @@ func TestDriverCreateBucketIsRepeatable(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		_, err := f.p.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: testBucketID})
 		wantCode(t, err, codes.Unavailable)
+	}
+}
+
+func TestDriverCreateBucketReportsBuildAndSupervisorCreateErrors(t *testing.T) {
+	t.Run("invalid Supervisor identity", func(t *testing.T) {
+		f := newFixture(t, []client.Object{guestBucket(testGuestUID), claimWithUID(testGuestUID)}, nil)
+		f.p.namer = supervisorNamer{cluster: config.ClusterIdentity{Namespace: testHostingNS, UID: "invalid"}}
+		_, err := f.p.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: testBucketID})
+		wantCode(t, err, codes.Internal)
+	})
+
+	t.Run("Supervisor create API error", func(t *testing.T) {
+		supervisor := fake.NewClientBuilder().WithScheme(Scheme()).WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+				return errors.New("API unavailable")
+			},
+		}).Build()
+		f := newFixture(t, []client.Object{guestBucket(testGuestUID), claimWithUID(testGuestUID)}, nil)
+		f.p.supervisor = ctrlSupervisor{c: supervisor, namespace: testHostingNS}
+		_, err := f.p.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: testBucketID})
+		wantCode(t, err, codes.Unavailable)
+	})
+}
+
+func TestCheckExistingClaimReportsSupervisorReadError(t *testing.T) {
+	supervisor := fake.NewClientBuilder().WithScheme(Scheme()).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("API unavailable")
+		},
+	}).Build()
+	f := newFixture(t, nil, nil)
+	f.p.supervisor = ctrlSupervisor{c: supervisor, namespace: testHostingNS}
+	claim := readySupervisorClaim()
+	wantCode(t, f.p.checkExistingClaim(context.Background(), claim), codes.Unavailable)
+}
+
+func TestDriverCreateStaticBucketClaimRetryKeepsTheSameSource(t *testing.T) {
+	guest := claimWithUID(testGuestUID)
+	guest.Spec.ExistingBucketName = "bc-33333333-3333-3333-3333-333333333333"
+	f := newFixture(t, []client.Object{guestBucket(testGuestUID), guest}, nil)
+	for i := 0; i < 2; i++ {
+		_, err := f.p.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: testBucketID})
+		wantCode(t, err, codes.Unavailable)
+	}
+	created := &cosiv1alpha2.BucketClaim{}
+	if err := f.supervisor.Get(context.Background(), client.ObjectKey{Namespace: testHostingNS, Name: testSupervisorClaimName}, created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.ExistingBucketName != guest.Spec.ExistingBucketName {
+		t.Fatalf("Supervisor static source = %q, want %q", created.Spec.ExistingBucketName, guest.Spec.ExistingBucketName)
 	}
 }
 
@@ -365,17 +422,23 @@ func TestSupervisorError(t *testing.T) {
 
 func TestDriverCreateBucketRejectsAClaimMadeForAnotherRequest(t *testing.T) {
 	tests := []struct {
-		name   string
-		change func(*cosiv1alpha2.BucketClaim)
+		name                string
+		guestExistingBucket string
+		change              func(*cosiv1alpha2.BucketClaim)
 	}{
-		{"another class", func(c *cosiv1alpha2.BucketClaim) { c.Spec.BucketClassName = "other" }},
-		{"other protocols", func(c *cosiv1alpha2.BucketClaim) { c.Spec.Protocols = nil }},
+		{name: "another class", change: func(c *cosiv1alpha2.BucketClaim) { c.Spec.BucketClassName = "other" }},
+		{name: "other protocols", change: func(c *cosiv1alpha2.BucketClaim) { c.Spec.Protocols = nil }},
+		{name: "another static source", guestExistingBucket: "bc-33333333-3333-3333-3333-333333333333", change: func(c *cosiv1alpha2.BucketClaim) {
+			c.Spec.ExistingBucketName = "bc-55555555-5555-5555-5555-555555555555"
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			existing := readySupervisorClaim()
 			tc.change(existing)
-			f := newFixture(t, []client.Object{guestBucket(testGuestUID), claimWithUID(testGuestUID)},
+			guest := claimWithUID(testGuestUID)
+			guest.Spec.ExistingBucketName = tc.guestExistingBucket
+			f := newFixture(t, []client.Object{guestBucket(testGuestUID), guest},
 				[]client.Object{existing, supervisorBucket(s3Info)})
 
 			resp, err := f.p.DriverCreateBucket(context.Background(), &cosi.DriverCreateBucketRequest{BucketId: testBucketID})

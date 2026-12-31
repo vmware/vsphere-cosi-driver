@@ -130,7 +130,7 @@ func newProvisionerForConfig(ctx context.Context, log *zap.SugaredLogger, option
 		log,
 		backend.NewProvider(resolver),
 		store.NewSecretCredentialStore(secrets),
-		service.WithBucketClaimAuthorizer(service.NewBucketClaimAuthorizer(dynamicClient)),
+		service.WithBucketClaimAuthorizer(service.NewBucketClaimAuthorizerWithProjectLabel(dynamicClient, os.Getenv("COSI_PROJECT_LABEL"))),
 	), nil
 }
 

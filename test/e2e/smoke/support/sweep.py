@@ -1,10 +1,9 @@
-"""Remove what an interrupted run left behind in the test namespace.
+"""Remove smoke-test resources left by an interrupted run.
 
 A killed run leaves BucketAccesses, claims and probe pods behind, and the driver never deletes
-objects, so a bucket that still holds one blocks its claim's deletion. Sweeping empties each
-leftover bucket with a temporary read-write key, then deletes the claim. It assumes one run at
-a time in the namespace and touches only objects named pytest-cosi-* that were created before
-`before` (the start of this run), so fixtures of the current run are never swept.
+objects, so a bucket that still holds one blocks its claim's deletion. Kubernetes resources are
+limited to pytest-cosi-* objects created before `before` (the start of this run). Static buckets
+are reported for manual cleanup because a name prefix does not establish backend ownership.
 """
 
 import datetime
@@ -19,10 +18,19 @@ from smoke.support.resources import bucket_access, delete_bucket_access, unique
 from smoke.support.workload import empty_bucket
 
 PREFIX = "pytest-cosi-"
+STATIC_BUCKET_PREFIX = "pytest-cosi-static-bucket-"
 
 
 def sweep_leftovers(env, before):
     """Delete leftover test objects in env.namespace older than `before`. Returns what was removed."""
+    stale_static = _static_bucket_names(env, before)
+    stale_claims = _static_claim_names(env, before)
+    if stale_static or stale_claims:
+        raise RuntimeError(
+            "Static smoke resources need manual ownership verification and cleanup: "
+            + ", ".join([*(f"bucket/{name}" for name in stale_static),
+                         *(f"bucketclaim/{name}" for name in stale_claims)])
+        )
     removed = []
     for pod in env.core_v1.list_namespaced_pod(env.namespace).items:
         if pod.metadata.name.startswith(PREFIX + "probe-") and pod.metadata.creation_timestamp < before:
@@ -45,6 +53,7 @@ def sweep_leftovers(env, before):
     for name in _names(env, "bucketclaims", before):
         _empty_and_delete_claim(env, name)
         removed.append(f"bucketclaim/{name}")
+
     return removed
 
 
@@ -60,7 +69,9 @@ def _created(item):
 
 def _empty_and_delete_claim(env, name):
     claim = get_custom(env.custom_objects, "bucketclaims", name, env.namespace)
-    bucket = claim.get("status", {}).get("boundBucketName")
+    bucket = claim.get("status", {}).get("boundBucketName") or claim.get("spec", {}).get("existingBucketName")
+    if claim.get("spec", {}).get("existingBucketName") or (bucket and bucket.startswith(STATIC_BUCKET_PREFIX)):
+        raise RuntimeError(f"Static smoke claim {env.namespace}/{name} requires manual cleanup")
     if bucket and not claim["metadata"].get("deletionTimestamp"):
         (secret,) = unique(PREFIX + "sweep")
         try:
@@ -79,6 +90,32 @@ def _empty_and_delete_claim(env, name):
                             f"BucketClaim {name}", env.smoke.timeout * 3)
     if bucket:
         wait_custom_deleted(env.custom_objects, "buckets", bucket, None, f"Bucket {bucket}", env.smoke.timeout * 3)
+
+
+def _static_bucket_names(env, before):
+    items = env.custom_objects.list_cluster_custom_object(
+        COSI_GROUP, COSI_VERSION, "buckets"
+    )["items"]
+    return [
+        item["metadata"]["name"]
+        for item in items
+        if item["metadata"]["name"].startswith(STATIC_BUCKET_PREFIX)
+        and item.get("spec", {}).get("bucketClaimRef", {}).get("namespace") == env.namespace
+        and _created(item) < before
+    ]
+
+
+def _static_claim_names(env, before):
+    items = env.custom_objects.list_namespaced_custom_object(
+        COSI_GROUP, COSI_VERSION, env.namespace, "bucketclaims"
+    )["items"]
+    return [
+        item["metadata"]["name"] for item in items
+        if item["metadata"]["name"].startswith(PREFIX)
+        and item.get("spec", {}).get("existingBucketName")
+        and _created(item) < before
+    ]
+
 
 
 def _ignore_missing(action):

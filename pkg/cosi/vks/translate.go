@@ -17,21 +17,14 @@ limitations under the License.
 package vks
 
 import (
-	"errors"
 	"slices"
 
 	cosiv1alpha2 "sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha2"
 )
 
-// errExistingBucketName reports a guest claim that sets spec.existingBucketName.
-var errExistingBucketName = errors.New("spec.existingBucketName is not supported on this cluster")
-
 // supervisorBucketClaim returns the Supervisor copy of a guest BucketClaim, or
-// errExistingBucketName if the guest sets spec.existingBucketName.
+// an error if the guest identity cannot be safely translated.
 func (n supervisorNamer) supervisorBucketClaim(guest *cosiv1alpha2.BucketClaim) (*cosiv1alpha2.BucketClaim, error) {
-	if guest.Spec.ExistingBucketName != "" {
-		return nil, errExistingBucketName
-	}
 	meta, err := n.objectMeta(guest)
 	if err != nil {
 		return nil, err
@@ -39,8 +32,9 @@ func (n supervisorNamer) supervisorBucketClaim(guest *cosiv1alpha2.BucketClaim) 
 	return &cosiv1alpha2.BucketClaim{
 		ObjectMeta: meta,
 		Spec: cosiv1alpha2.BucketClaimSpec{
-			BucketClassName: guest.Spec.BucketClassName,
-			Protocols:       slices.Clone(guest.Spec.Protocols),
+			BucketClassName:    guest.Spec.BucketClassName,
+			ExistingBucketName: guest.Spec.ExistingBucketName,
+			Protocols:          slices.Clone(guest.Spec.Protocols),
 		},
 	}, nil
 }

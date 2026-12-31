@@ -257,12 +257,31 @@ type fixture struct {
 	srv   *ProvisionerServer
 }
 
+type allowTestBucketAuthorizer struct{}
+
+func (allowTestBucketAuthorizer) Authorize(context.Context, string, map[string]string) error {
+	return nil
+}
+
+func (allowTestBucketAuthorizer) AuthorizeStaticLookup(context.Context, string, map[string]string) error {
+	return nil
+}
+
+func (allowTestBucketAuthorizer) AuthorizeGrant(context.Context, string, []string, map[string]string) error {
+	return nil
+}
+
+func (allowTestBucketAuthorizer) AuthorizeDelete(context.Context, string, map[string]string) (bool, error) {
+	return false, nil
+}
+
 func newFixture() *fixture {
 	be := newFakeBackend()
 	creds := &fakeCreds{data: map[string]store.Credential{}}
 	prov := &fakeProvider{backend: be}
 	srv := NewProvisionerServer(zap.NewNop().Sugar(), prov, creds,
-		WithProbeTimeout(50*time.Millisecond), WithProbeInterval(time.Millisecond))
+		WithProbeTimeout(50*time.Millisecond), WithProbeInterval(time.Millisecond),
+		WithBucketClaimAuthorizer(allowTestBucketAuthorizer{}))
 	return &fixture{be: be, creds: creds, prov: prov, srv: srv}
 }
 

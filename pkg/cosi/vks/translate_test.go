@@ -64,6 +64,19 @@ func TestSupervisorBucketClaim(t *testing.T) {
 			},
 		},
 		{
+			name: "COSI-owned static bucket name is copied",
+			guest: func() *cosiv1alpha2.BucketClaim {
+				c := guestClaim()
+				c.Spec.ExistingBucketName = "bc-source-claim-uid"
+				return c
+			},
+			wantSpec: cosiv1alpha2.BucketClaimSpec{
+				BucketClassName:    "class",
+				ExistingBucketName: "bc-source-claim-uid",
+				Protocols:          []cosiv1alpha2.ObjectProtocol{cosiv1alpha2.ObjectProtocolS3},
+			},
+		},
+		{
 			name: "claim without protocols",
 			guest: func() *cosiv1alpha2.BucketClaim {
 				c := guestClaim()
@@ -71,27 +84,6 @@ func TestSupervisorBucketClaim(t *testing.T) {
 				return c
 			},
 			wantSpec: cosiv1alpha2.BucketClaimSpec{BucketClassName: "class"},
-		},
-		{
-			name: "existingBucketName with no class is rejected",
-			guest: func() *cosiv1alpha2.BucketClaim {
-				c := guestClaim()
-				c.Spec.BucketClassName = ""
-				c.Spec.ExistingBucketName = "existing"
-				return c
-			},
-			wantErr: errExistingBucketName,
-		},
-		{
-			name: "existingBucketName is rejected before the guest UID is validated",
-			guest: func() *cosiv1alpha2.BucketClaim {
-				c := guestClaim()
-				c.UID = "not-a-uid"
-				c.Spec.BucketClassName = ""
-				c.Spec.ExistingBucketName = "existing"
-				return c
-			},
-			wantErr: errExistingBucketName,
 		},
 		{
 			name:       "invalid guest UID",
